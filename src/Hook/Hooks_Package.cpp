@@ -340,9 +340,9 @@ HOOK_FUNC(CheckAppOwnership, bool, void* pObj, uint32_t appId, void* pOwn) {
         // fails all three at once, which is precisely the failure an attached
         // hook and a living process cannot show.
         const auto* filled = reinterpret_cast<const AppOwnership*>(pOwn);
-        const bool coherent = filled->bOwnsLicense && filled->PackageId != 0 &&
-                              static_cast<uint32_t>(filled->ReleaseState) <=
-                                  static_cast<uint32_t>(EAppReleaseState::Disabled);
+        const bool coherent =
+            filled->bOwnsLicense && filled->PackageId != 0 &&
+            static_cast<uint32_t>(filled->ReleaseState) <= static_cast<uint32_t>(EAppReleaseState::Disabled);
         HookStatus::RecordOwnershipProbe(coherent);
         if (!coherent) {
             static std::atomic<bool> layoutWarned{false};
@@ -350,7 +350,8 @@ HOOK_FUNC(CheckAppOwnership, bool, void* pObj, uint32_t appId, void* pOwn) {
             if (layoutWarned.compare_exchange_strong(expected, true)) {
                 spdlog::warn("Hooks_Package: AppOwnership layout probe mismatch (appId={} owns={} packageId={} "
                              "releaseState={}) - offsets no longer match this client build",
-                             appId, filled->bOwnsLicense, filled->PackageId, static_cast<uint32_t>(filled->ReleaseState));
+                             appId, filled->bOwnsLicense, filled->PackageId,
+                             static_cast<uint32_t>(filled->ReleaseState));
             }
         }
     }

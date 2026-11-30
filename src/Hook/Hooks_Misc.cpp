@@ -150,8 +150,8 @@ HOOK_FUNC(SpawnProcess, void*, void* pCUser, const char* pExePath, const char* p
     if (pGameID && pCommandLine && std::strstr(pCommandLine, "-onlinefix")) {
         g_OnlineFixRealAppId.store(realAppId);
         pGameID->SetAppID(kOnlineFixAppId);
-        spdlog::info("Hooks_Misc: SpawnProcess detected -onlinefix! Spoofing AppID {} -> {} (cmd: {})", realAppId,
-                     kOnlineFixAppId, pCommandLine);
+        spdlog::info("Hooks_Misc: SpawnProcess detected -onlinefix! Spoofing AppID {} -> {}", realAppId,
+                     kOnlineFixAppId);
     } else {
         g_OnlineFixRealAppId.store(0);
     }

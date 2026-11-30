@@ -1,5 +1,7 @@
 #include "CloudSaveManager.h"
 
+#include "CloudSavePath.h"
+
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
@@ -498,12 +500,16 @@ bool CloudSaveManager::RestoreAppSaves(uint32_t appId, const WebDavConfig& webda
                     return;
                 }
                 for (const auto& href : ParsePropFindHrefs(listing.body)) {
-                    std::string relative = RelativeTo(href, remoteDir).value_or("");
-                    if (relative.empty())
+                    const auto destinationPath = CloudSavePath::ResolveRestorePath(localDir, href, remoteDir);
+                    if (!destinationPath) {
+                        spdlog::warn("CloudSaveManager: Skipping unsafe WebDAV restore path {}", href);
                         continue;
-                    if (relative.back() == '/') {
-                        restoreDir(remoteDir + "/" + relative, (fs::path(localParent) / relative).generic_string(),
-                                   depth + 1);
+                    }
+                    const std::string relative = fs::relative(*destinationPath, fs::path(localDir)).generic_string();
+                    const bool isCollection = href.back() == '/';
+                    if (isCollection) {
+                        fs::create_directories(*destinationPath);
+                        restoreDir(remoteDir + "/" + relative, destinationPath->generic_string(), depth + 1);
                         continue;
                     }
                     auto payload = WebDavClient::DownloadFile(webdav, remoteDir + "/" + relative);
@@ -511,7 +517,7 @@ bool CloudSaveManager::RestoreAppSaves(uint32_t appId, const WebDavConfig& webda
                         spdlog::warn("CloudSaveManager: Download failed for {}/{}", remoteDir, relative);
                         continue;
                     }
-                    std::string destination = (fs::path(localParent) / fs::path(relative)).generic_string();
+                    const std::string destination = destinationPath->generic_string();
                     std::string parentDir = fs::path(destination).parent_path().string();
                     if (!parentDir.empty())
                         fs::create_directories(parentDir);

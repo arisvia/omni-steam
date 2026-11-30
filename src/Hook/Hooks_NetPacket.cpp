@@ -125,26 +125,6 @@ inline void WriteVarint(std::vector<uint8_t>& buf, uint64_t val) {
     ProtoFields::WriteVarint(buf, val);
 }
 
-inline bool UnpackRaw(const uint8_t* data, uint32_t size, uint32_t& eMsg, const uint8_t*& pHdr, uint32_t& cbHdr,
-                      const uint8_t*& pBody, uint32_t& cbBody) {
-    if (!data || size < sizeof(MsgHdr))
-        return false;
-    const auto* hdr = reinterpret_cast<const MsgHdr*>(data);
-    if (!(hdr->eMsg & kMsgHdrProtoFlag))
-        return false;
-
-    eMsg = hdr->eMsg & ~kMsgHdrProtoFlag;
-    cbHdr = hdr->headerLength;
-    uint32_t off = sizeof(MsgHdr) + cbHdr;
-    if (off > size)
-        return false;
-
-    pHdr = data + sizeof(MsgHdr);
-    pBody = data + off;
-    cbBody = size - off;
-    return true;
-}
-
 bool ParseProtoHeader(const uint8_t* pHdr, uint32_t cbHdr, uint64_t& jobid_source, uint64_t& jobid_target,
                       std::string& target_job_name) {
     const uint8_t* ptr = pHdr;
@@ -409,7 +389,7 @@ HOOK_FUNC(BBuildAndAsyncSendFrame, bool, void* pObject, int eWebSocketOpCode, ui
     uint32_t eMsg = 0, cbHdr = 0, cbBody = 0;
     const uint8_t *pHdr = nullptr, *pBody = nullptr;
 
-    if (UnpackRaw(pubData, cubData, eMsg, pHdr, cbHdr, pBody, cbBody)) {
+    if (NetPacketWire::UnpackRaw(pubData, cubData, eMsg, pHdr, cbHdr, pBody, cbBody)) {
         if (eMsg == k_EMsgServiceMethodCallFromClient) {
             uint64_t jobid_source = 0, jobid_target = 0;
             std::string target_job_name;
@@ -1070,7 +1050,8 @@ HOOK_FUNC(RecvPkt, void*, void* pThis, CNetPacket* pPacket) {
         uint32_t eMsg = 0, cbHdr = 0, cbBody = 0;
         const uint8_t *pHdr = nullptr, *pBody = nullptr;
 
-        const bool unpacked = UnpackRaw(pPacket->m_pubData, pPacket->m_cubData, eMsg, pHdr, cbHdr, pBody, cbBody);
+        const bool unpacked =
+            NetPacketWire::UnpackRaw(pPacket->m_pubData, pPacket->m_cubData, eMsg, pHdr, cbHdr, pBody, cbBody);
         // Layout probe for core_status.json / the smoke gate: m_pubData
         // (+0x10) and m_cubData (+0x18) are correct exactly when a payload
         // pointer read at one offset yields a message header whose declared

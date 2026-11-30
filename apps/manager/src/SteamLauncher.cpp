@@ -10,7 +10,10 @@
 #if defined(OMNI_PLATFORM_WINDOWS)
 #include <windows.h>
 #else
+#include <cerrno>
 #include <cstdlib>
+#include <cstring>
+#include <fcntl.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #endif
@@ -35,12 +38,29 @@ bool SpawnDetachedWithPreload(const char* envName, const std::string& libPath, c
         value += existing;
     }
 
+    int statusPipe[2] = {-1, -1};
+#if defined(OMNI_PLATFORM_MACOS)
+    if (pipe(statusPipe) != 0 || fcntl(statusPipe[1], F_SETFD, FD_CLOEXEC) != 0) {
+        if (statusPipe[0] >= 0)
+            close(statusPipe[0]);
+        if (statusPipe[1] >= 0)
+            close(statusPipe[1]);
+        return false;
+    }
+#else
+    if (pipe2(statusPipe, O_CLOEXEC) != 0)
+        return false;
+#endif
+
     pid_t pid = fork();
     if (pid < 0) {
+        close(statusPipe[0]);
+        close(statusPipe[1]);
         spdlog::error("SteamLauncher: fork failed");
         return false;
     }
     if (pid == 0) {
+        close(statusPipe[0]);
         // Intermediate child: detach the session, orphan the grandchild to init.
         if (setsid() < 0)
             _exit(127);
@@ -48,18 +68,32 @@ bool SpawnDetachedWithPreload(const char* envName, const std::string& libPath, c
         if (grand < 0)
             _exit(127);
         if (grand == 0) {
-            setenv(envName, value.c_str(), 1);
-            if (searchPath)
-                execlp(exePath.c_str(), exePath.c_str(), static_cast<char*>(nullptr));
-            else
-                execl(exePath.c_str(), exePath.c_str(), static_cast<char*>(nullptr));
+            if (setenv(envName, value.c_str(), 1) == 0) {
+                if (searchPath)
+                    execlp(exePath.c_str(), exePath.c_str(), static_cast<char*>(nullptr));
+                else
+                    execl(exePath.c_str(), exePath.c_str(), static_cast<char*>(nullptr));
+            }
+            const int error = errno;
+            (void)!write(statusPipe[1], &error, sizeof(error));
             _exit(127);
         }
         _exit(0);
     }
+    close(statusPipe[1]);
     int status = 0;
-    waitpid(pid, &status, 0);
-    return WIFEXITED(status) && WEXITSTATUS(status) == 0;
+    const pid_t waited = waitpid(pid, &status, 0);
+    int execError = 0;
+    const ssize_t errorBytes = read(statusPipe[0], &execError, sizeof(execError));
+    close(statusPipe[0]);
+    if (waited != pid || !WIFEXITED(status) || WEXITSTATUS(status) != 0)
+        return false;
+    if (errorBytes != 0) {
+        spdlog::error("SteamLauncher: exec failed: {}",
+                      errorBytes == sizeof(execError) ? strerror(execError) : "unknown error");
+        return false;
+    }
+    return true;
 }
 #endif
 

@@ -58,8 +58,7 @@ std::optional<std::string> Resolve(uint32_t appId, uint32_t accountId) {
     }
 
     std::string synthesized = Synthesize(appId, accountId);
-    spdlog::info("LegacyCDKey: Synthesized deterministic key {} for AppID {} (AccountID {})", synthesized, appId,
-                 accountId);
+    spdlog::info("LegacyCDKey: Synthesized deterministic key for AppID {}", appId);
     return synthesized;
 }
 

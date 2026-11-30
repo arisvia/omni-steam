@@ -94,7 +94,8 @@ std::vector<std::pair<std::string, std::string>> ExtractJsonStringMap(const std:
 // Numeric sibling of ExtractJsonBoolMap: the core publishes its layout-probe
 // counters as a flat name -> count object, and the Manager must hand them to
 // /api/status unmodified so smoke_status can check them through --url too.
-std::vector<std::pair<std::string, uint64_t>> ExtractJsonUintMap(const std::string& json, const std::string& objectKey) {
+std::vector<std::pair<std::string, uint64_t>> ExtractJsonUintMap(const std::string& json,
+                                                                 const std::string& objectKey) {
     std::vector<std::pair<std::string, uint64_t>> out;
     std::regex objRe("\"" + objectKey + "\"\\s*:\\s*\\{([^}]*)\\}");
     std::smatch om;
@@ -264,9 +265,17 @@ InstallResult CoreInstaller::InstallCore(const std::string& channel) {
     for (const auto& d : localSearchDirs) {
         std::string coreDll = (fs::path(d) / "libomnisteam.dll").generic_string();
         std::string proxyDll = (fs::path(d) / "xinput1_4.dll").generic_string();
-        if (fs::exists(coreDll) && fs::exists(proxyDll)) {
-            fs::copy_file(coreDll, fs::path(steamPath) / "libomnisteam.dll", fs::copy_options::overwrite_existing);
-            fs::copy_file(proxyDll, fs::path(steamPath) / "xinput1_4.dll", fs::copy_options::overwrite_existing);
+        std::error_code existsError;
+        if (fs::exists(coreDll, existsError) && !existsError && fs::exists(proxyDll, existsError) && !existsError) {
+            std::error_code copyError;
+            fs::copy_file(coreDll, fs::path(steamPath) / "libomnisteam.dll", fs::copy_options::overwrite_existing,
+                          copyError);
+            if (copyError)
+                return {false, "Failed to deploy local Core: " + copyError.message()};
+            fs::copy_file(proxyDll, fs::path(steamPath) / "xinput1_4.dll", fs::copy_options::overwrite_existing,
+                          copyError);
+            if (copyError)
+                return {false, "Failed to deploy local proxy: " + copyError.message()};
             SyncSignatureFiles();
             spdlog::info("CoreInstaller: Successfully deployed local Core binaries from {} to {}", d, steamPath);
             return {true, "已成功从本地构建产物 (" + d +
@@ -300,8 +309,17 @@ InstallResult CoreInstaller::InstallCore(const std::string& channel) {
                 std::string tempPackage =
                     (fs::path(OmniPlatform::Paths::GetCacheDirectory()) / assetName).generic_string();
                 std::ofstream out(tempPackage, std::ios::binary | std::ios::trunc);
-                if (out) {
-                    out.write(resp.body.data(), resp.body.size());
+                if (!out) {
+                    spdlog::warn("CoreInstaller: Cannot create package {}", tempPackage);
+                    continue;
+                }
+                out.write(resp.body.data(), static_cast<std::streamsize>(resp.body.size()));
+                out.close();
+                if (!out) {
+                    std::error_code removeError;
+                    fs::remove(tempPackage, removeError);
+                    spdlog::warn("CoreInstaller: Failed to persist package {}", tempPackage);
+                    continue;
                 }
                 spdlog::info("CoreInstaller: Core package downloaded ({} bytes). Saved to {}", resp.body.size(),
                              tempPackage);
@@ -318,8 +336,8 @@ InstallResult CoreInstaller::InstallCore(const std::string& channel) {
                 int unpackResult = std::system(unpackCmd.c_str());
                 spdlog::info("CoreInstaller: Archive extraction executed (result: {})", unpackResult);
                 if (unpackResult != 0) {
-                    return {false, "下载成功但解压失败（缺少 tar 或归档损坏）。请手动解压 " + tempPackage +
-                                       " 到 Steam 目录。"};
+                    spdlog::warn("CoreInstaller: Failed to unpack {}, trying the next download source", downloadUrl);
+                    continue;
                 }
                 SyncSignatureFiles();
                 return {true, "已成功从远程下载并解压部署 OmniSteam Core 引擎到 Steam 目录！"};
@@ -342,7 +360,9 @@ bool CoreInstaller::UninstallCore() {
     bool removedAny = false;
 
 #if defined(OMNI_PLATFORM_WINDOWS)
-    std::vector<std::string> files = {"dwmapi.dll", "xinput1_4.dll", "libomnisteam.dll"};
+    // Only current installer-owned artifacts. The retired dwmapi.dll has no
+    // ownership marker, so removing it could delete another tool's DLL.
+    std::vector<std::string> files = {"xinput1_4.dll", "libomnisteam.dll"};
     for (const auto& f : files) {
         std::string p = (fs::path(steamPath) / f).generic_string();
         if (fs::exists(p)) {
@@ -357,14 +377,16 @@ bool CoreInstaller::UninstallCore() {
 #elif defined(OMNI_PLATFORM_MACOS)
     std::string dylibPath = (fs::path(steamPath) / "libomnisteam.dylib").generic_string();
     if (fs::exists(dylibPath)) {
-        fs::remove(dylibPath);
-        removedAny = true;
+        std::error_code removeError;
+        const bool removed = fs::remove(dylibPath, removeError);
+        removedAny = removedAny || (removed && !removeError);
     }
 #else
     std::string soPath = (fs::path(steamPath) / "ubuntu12_64" / "libomnisteam.so").generic_string();
     if (fs::exists(soPath)) {
-        fs::remove(soPath);
-        removedAny = true;
+        std::error_code removeError;
+        const bool removed = fs::remove(soPath, removeError);
+        removedAny = removedAny || (removed && !removeError);
     }
 #endif
 

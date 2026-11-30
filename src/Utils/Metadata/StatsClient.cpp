@@ -76,6 +76,7 @@ void LoadDiskCacheLocked() {
     }
 }
 
+// Caller holds g_mutex, which also serializes writers of the cache file.
 void AppendRecord(uint32_t appId, uint64_t steamId) {
     std::string path = DiskCachePath();
     std::error_code ec;
@@ -119,12 +120,12 @@ uint64_t GetCachedSteamId(uint32_t appId) {
 void StoreSteamId(uint32_t appId, uint64_t steamId) {
     if (appId == 0 || steamId == 0)
         return;
-    {
+    try {
         std::lock_guard<std::mutex> lock(g_mutex);
         g_failures.erase(appId);
         g_cache[appId] = steamId;
-    }
-    try {
+        // Disk writes share the cache lock: independent async completions must
+        // not mutate g_cache while compaction iterates or interleave appends.
         fs::create_directories(fs::path(DiskCachePath()).parent_path());
         AppendRecord(appId, steamId);
     } catch (...) {

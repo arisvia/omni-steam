@@ -225,8 +225,8 @@ std::string ApiRouter::HandleRequest(const std::string& request) {
         for (size_t i = 0; i < coreStatus.layout.size(); ++i) {
             if (i != 0)
                 layoutJson << ",";
-            layoutJson << "\"" << OmniPlatform::Encoding::EscapeJson(coreStatus.layout[i].first) << "\":"
-                       << coreStatus.layout[i].second;
+            layoutJson << "\"" << OmniPlatform::Encoding::EscapeJson(coreStatus.layout[i].first)
+                       << "\":" << coreStatus.layout[i].second;
         }
         std::ostringstream json;
         json << "{"

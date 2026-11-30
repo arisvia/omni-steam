@@ -121,7 +121,18 @@ void HandleClient(SOCKET clientSocket) {
 
     std::string request;
     if (ReadFullRequest(clientSocket, request)) {
-        std::string response = ApiRouter::HandleRequest(request);
+        std::string response;
+        try {
+            response = ApiRouter::HandleRequest(request);
+        } catch (const std::exception& e) {
+            spdlog::error("WebServer: Request handler exception: {}", e.what());
+            response = "HTTP/1.1 500 Internal Server Error\r\nContent-Type: application/json; charset=utf-8\r\n"
+                       "Content-Length: 17\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n{\"success\":false}";
+        } catch (...) {
+            spdlog::error("WebServer: Unknown request handler exception");
+            response = "HTTP/1.1 500 Internal Server Error\r\nContent-Type: application/json; charset=utf-8\r\n"
+                       "Content-Length: 17\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n{\"success\":false}";
+        }
         SendAll(clientSocket, response);
     }
     closesocket(clientSocket);

@@ -1,4 +1,5 @@
 #include "CloudSaveManager.h"
+#include "CloudSavePath.h"
 #include "SavePathResolver.h"
 #include "WebDavClient.h"
 #include "omni_check.h"
@@ -178,6 +179,55 @@ void TestLocalSnapshotFallback() {
     std::cout << "[PASS] TestLocalSnapshotFallback\n";
 }
 
+void TestRestorePathContainment() {
+    const fs::path root = fs::temp_directory_path() / "test_omnisteam_restore_paths";
+    const fs::path outside = fs::temp_directory_path() / "test_omnisteam_restore_outside";
+    fs::remove_all(root);
+    fs::remove_all(outside);
+    fs::create_directories(root / "nested");
+    fs::create_directories(outside);
+    const std::string remoteDir = "/dav/OmniSteam_Saves/10/20261120_120000";
+
+    const auto regular = Manager::CloudSavePath::ResolveRestorePath(
+        root.generic_string(), "/dav/OmniSteam_Saves/10/20261120_120000/nested/save.dat", remoteDir);
+    OMNI_CHECK(regular.has_value());
+    OMNI_CHECK(*regular == root / "nested" / "save.dat");
+
+    const auto percentDirectory = Manager::CloudSavePath::ResolveRestorePath(
+        root.generic_string(), "/dav/OmniSteam_Saves/10/20261120_120000/My%20Saves/", remoteDir);
+    OMNI_CHECK(percentDirectory.has_value());
+    OMNI_CHECK(*percentDirectory == root / "My Saves");
+
+    const std::string hostilePaths[] = {
+        "/dav/OmniSteam_Saves/10/20261120_120000/../escape.dat",
+        "/dav/OmniSteam_Saves/10/20261120_120000/%2e%2e%2fescape.dat",
+        "/dav/OmniSteam_Saves/10/20261120_120000/nested/%2E%2E%5cescape.dat",
+        "/dav/OmniSteam_Saves/10/20261120_120000//escape.dat",
+        "/dav/OmniSteam_Saves/10/20261120_120000/./escape.dat",
+        "/dav/OmniSteam_Saves/10/20261120_120000/C:/escape.dat",
+        "/dav/OmniSteam_Saves/10/20261120_120000/nested/%ZZ.dat",
+        "/dav/OmniSteam_Saves/10/20261120_120000/nested/%00.dat",
+        "/dav/OmniSteam_Saves/10/20261120_120001/escape.dat",
+        "/dav/OmniSteam_Saves/10/20261120_120000/",
+    };
+    for (const auto& href : hostilePaths)
+        OMNI_CHECK(!Manager::CloudSavePath::ResolveRestorePath(root.generic_string(), href, remoteDir).has_value());
+    OMNI_CHECK(
+        !Manager::CloudSavePath::ResolveRestorePath("", "/dav/OmniSteam_Saves/10/20261120_120000/save.dat", remoteDir)
+             .has_value());
+
+#ifndef _WIN32
+    fs::create_directory_symlink(outside, root / "linked");
+    OMNI_CHECK(!Manager::CloudSavePath::ResolveRestorePath(
+                    root.generic_string(), "/dav/OmniSteam_Saves/10/20261120_120000/linked/escape.dat", remoteDir)
+                    .has_value());
+#endif
+
+    fs::remove_all(root);
+    fs::remove_all(outside);
+    std::cout << "[PASS] TestRestorePathContainment\n";
+}
+
 int main() {
     std::cout << "Running OmniSteam Cloud Save & WebDAV Tests...\n";
 
@@ -199,6 +249,7 @@ int main() {
     TestCloudSyncStatusPersistence();
     TestManagerPathRegistration();
     TestLocalSnapshotFallback();
+    TestRestorePathContainment();
 
     std::error_code ec;
     fs::remove_all(tempSandbox, ec);

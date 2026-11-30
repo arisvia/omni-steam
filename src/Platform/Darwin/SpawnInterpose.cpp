@@ -57,7 +57,8 @@ bool IsSteamHostPath(const char* path) {
     base = (base != nullptr) ? base + 1 : path;
     // Only the Steam host itself. Helpers (Steam Helper, CEF) carry
     // library-validation hardening and abort on unsigned inserts.
-    return std::strcmp(base, "steam_osx") == 0 || std::strcmp(base, "steam") == 0 || std::strcmp(base, "steam.exe") == 0;
+    return std::strcmp(base, "steam_osx") == 0 || std::strcmp(base, "steam") == 0 ||
+           std::strcmp(base, "steam.exe") == 0;
 }
 
 // First few argv entries for the breadcrumb: reveals what Steam's launch

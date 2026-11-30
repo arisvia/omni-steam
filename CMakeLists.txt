@@ -361,6 +361,7 @@ set(OMNISTEAM_SOURCES
     src/Hook/Hooks_NetPacket.cpp
     src/Hook/Hooks_Package.cpp
     src/Hook/Hooks_SteamUI.cpp
+    src/Hook/NetPacketWire.cpp
 )
 if(APPLE)
     # Compiled directly into the core (not via the OmniPlatform static lib):
@@ -504,6 +505,15 @@ if(BUILD_TESTS)
     add_executable(test_hook_status tests/test_hook_status.cpp src/Hook/HookManager.cpp src/Hook/HookStatus.cpp)
     target_link_libraries(test_hook_status PRIVATE OmniPlatform)
     add_test(NAME HookStatusTests COMMAND test_hook_status)
+
+    # 10. Malformed wire-frame bounds (no hook dependencies required)
+    add_executable(test_net_packet_wire tests/test_net_packet_wire.cpp src/Hook/NetPacketWire.cpp)
+    add_test(NAME NetPacketWireTests COMMAND test_net_packet_wire)
+
+    # 11. Concurrent donor cache writes and persistent record integrity
+    add_executable(test_stats_cache tests/test_stats_cache.cpp src/Utils/Metadata/StatsClient.cpp)
+    target_link_libraries(test_stats_cache PRIVATE OmniPlatform)
+    add_test(NAME StatsCacheTests COMMAND test_stats_cache)
 endif()
 
 # ---------------------------------------------------------------------------
