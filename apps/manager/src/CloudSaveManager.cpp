@@ -3,6 +3,7 @@
 #include "CloudSavePath.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <ctime>
@@ -10,6 +11,7 @@
 #include <fstream>
 #include <functional>
 #include <iomanip>
+#include <mutex>
 #include <optional>
 #include <regex>
 #include <set>
@@ -36,8 +38,16 @@ namespace {
 std::string GetCurrentTimestamp() {
     auto now = std::chrono::system_clock::now();
     std::time_t in_time_t = std::chrono::system_clock::to_time_t(now);
+    std::tm tmBuf{};
+#if defined(OMNI_PLATFORM_WINDOWS)
+    if (localtime_s(&tmBuf, &in_time_t) != 0)
+        return {};
+#else
+    if (!localtime_r(&in_time_t, &tmBuf))
+        return {};
+#endif
     std::stringstream ss;
-    ss << std::put_time(std::localtime(&in_time_t), "%Y%m%d_%H%M%S");
+    ss << std::put_time(&tmBuf, "%Y%m%d_%H%M%S");
     return ss.str();
 }
 
@@ -57,43 +67,36 @@ void EnsureRemoteDirs(const WebDavConfig& webdav, const std::string& appRemoteDi
     }
 }
 
-// Extracts child entry paths from a Depth-1 PROPFIND multistatus document.
+// Extracts raw child entry paths from a Depth-1 PROPFIND multistatus document
+// with only raw query/fragment delimiters stripped (callers decode once).
 std::vector<std::string> ParsePropFindHrefs(const std::string& xml) {
     static const std::regex hrefRe(R"(<(?:[A-Za-z0-9]+:)?href>\s*([^<]+?)\s*</(?:[A-Za-z0-9]+:)?href>)");
     std::vector<std::string> hrefs;
     for (auto it = std::sregex_iterator(xml.begin(), xml.end(), hrefRe); it != std::sregex_iterator(); ++it) {
-        std::string href = OmniPlatform::Encoding::UrlDecode((*it)[1].str());
-        // Trim the query part some servers append (%3Ftoken=...)
-        size_t query = href.find('?');
-        if (query != std::string::npos)
-            href = href.substr(0, query);
+        std::string href = (*it)[1].str();
+        const size_t queryOrFrag = href.find_first_of("?#");
+        if (queryOrFrag != std::string::npos)
+            href = href.substr(0, queryOrFrag);
         hrefs.push_back(href);
     }
     return hrefs;
 }
 
-// Reduces an absolute href to the path relative to remoteDir.
-std::optional<std::string> RelativeTo(const std::string& href, const std::string& remoteDir) {
-    auto contains = [](const std::string& hay, const std::string& needle) {
-        return hay.find(needle) != std::string::npos;
-    };
-    std::string dir = remoteDir;
-    if (!dir.empty() && dir.front() != '/')
-        dir = "/" + dir;
-
-    size_t pos = std::string::npos;
-    if (contains(href, dir))
-        pos = href.find(dir);
-    else if (contains(OmniPlatform::Encoding::UrlDecode(href), dir)) {
-        pos = OmniPlatform::Encoding::UrlDecode(href).find(dir);
+std::string EncodeRemotePath(const std::string& relativePath) {
+    std::string encoded;
+    size_t start = 0;
+    while (start <= relativePath.size()) {
+        const size_t slash = relativePath.find('/', start);
+        const std::string segment =
+            (slash == std::string::npos) ? relativePath.substr(start) : relativePath.substr(start, slash - start);
+        if (!encoded.empty())
+            encoded += '/';
+        encoded += OmniPlatform::Encoding::UrlEncode(segment);
+        if (slash == std::string::npos)
+            break;
+        start = slash + 1;
     }
-    if (pos == std::string::npos)
-        return std::nullopt;
-
-    std::string rest = href.substr(pos + dir.size());
-    while (!rest.empty() && rest.front() == '/')
-        rest.erase(rest.begin());
-    return rest;
+    return encoded;
 }
 
 class AppLockGuard {
@@ -161,6 +164,9 @@ private:
 };
 
 } // namespace
+static std::mutex g_statusMutex;
+static std::atomic<uint64_t> g_statusTempSeq{0};
+
 static std::string GetStatusFilePath() {
     return (fs::path(OmniPlatform::Paths::GetConfigDirectory()) / "cloud_status.json").generic_string();
 }
@@ -207,7 +213,7 @@ static std::string UnescapeJson(const std::string& input) {
     return out;
 }
 
-std::vector<CloudSyncStatus> CloudSaveManager::GetAllSyncStatuses() {
+static std::vector<CloudSyncStatus> GetAllSyncStatusesUnlocked() {
     std::vector<CloudSyncStatus> list;
     std::string path = GetStatusFilePath();
     if (!fs::exists(path)) {
@@ -233,6 +239,11 @@ std::vector<CloudSyncStatus> CloudSaveManager::GetAllSyncStatuses() {
     }
     return list;
 }
+
+std::vector<CloudSyncStatus> CloudSaveManager::GetAllSyncStatuses() {
+    std::lock_guard<std::mutex> lock(g_statusMutex);
+    return GetAllSyncStatusesUnlocked();
+}
 std::optional<CloudSyncStatus> CloudSaveManager::GetSyncStatus(uint32_t appId) {
     auto all = GetAllSyncStatuses();
     for (const auto& s : all) {
@@ -244,7 +255,8 @@ std::optional<CloudSyncStatus> CloudSaveManager::GetSyncStatus(uint32_t appId) {
 }
 
 void CloudSaveManager::RecordSyncStatus(const CloudSyncStatus& status) {
-    auto all = GetAllSyncStatuses();
+    std::lock_guard<std::mutex> lock(g_statusMutex);
+    auto all = GetAllSyncStatusesUnlocked();
     bool found = false;
     for (auto& s : all) {
         if (s.appId == status.appId) {
@@ -279,7 +291,9 @@ void CloudSaveManager::RecordSyncStatus(const CloudSyncStatus& status) {
         if (!dir.empty()) {
             fs::create_directories(dir);
         }
-        std::string tempPath = path + ".tmp." + std::to_string(OmniPlatform::Process::GetCurrentProcessId());
+        const uint64_t seq = g_statusTempSeq.fetch_add(1, std::memory_order_relaxed);
+        std::string tempPath =
+            path + ".tmp." + std::to_string(OmniPlatform::Process::GetCurrentProcessId()) + "." + std::to_string(seq);
         {
             std::ofstream out(tempPath, std::ios::trunc);
             if (!out)
@@ -300,24 +314,21 @@ std::string CloudSaveManager::GetLocalBackupDirectory(uint32_t appId) {
     return (fs::path(OmniPlatform::Paths::GetConfigDirectory()) / "backups" / std::to_string(appId)).generic_string();
 }
 
-bool CloudSaveManager::BackupAppSavesLocal(uint32_t appId) {
-    AppLockGuard lock(appId);
-    if (!lock.IsAcquired()) {
-        spdlog::warn("CloudSaveManager: Backup already in progress for AppID {}, skipping concurrent attempt", appId);
-        return false;
-    }
-
+namespace {
+bool BackupAppSavesLocalUnlocked(uint32_t appId) {
     auto locations = SavePathResolver::LocateSaveDirectories(appId);
     if (locations.empty()) {
         spdlog::warn("CloudSaveManager: No save directories found for app {}", appId);
-        RecordSyncStatus({appId, "backup", "failed", GetCurrentTimestamp(), 0, 0, "No save directories found"});
+        CloudSaveManager::RecordSyncStatus(
+            {appId, "backup", "failed", GetCurrentTimestamp(), 0, 0, "No save directories found"});
         return false;
     }
 
     std::string timestamp = GetCurrentTimestamp();
-    RecordSyncStatus({appId, "backup", "in_progress", timestamp, 0, 0, "Backing up to local snapshot repository..."});
+    CloudSaveManager::RecordSyncStatus(
+        {appId, "backup", "in_progress", timestamp, 0, 0, "Backing up to local snapshot repository..."});
 
-    std::string baseBackupDir = GetLocalBackupDirectory(appId);
+    std::string baseBackupDir = CloudSaveManager::GetLocalBackupDirectory(appId);
     std::string snapshotDir = (fs::path(baseBackupDir) / timestamp).generic_string();
 
     size_t savedFiles = 0;
@@ -363,11 +374,22 @@ bool CloudSaveManager::BackupAppSavesLocal(uint32_t appId) {
     }
 
     bool ok = savedFiles > 0;
-    RecordSyncStatus({appId, "backup", ok ? "success" : "failed", timestamp, savedFiles, totalBytes,
-                      ok ? "Local snapshot saved successfully" : "No files copied"});
+    CloudSaveManager::RecordSyncStatus({appId, "backup", ok ? "success" : "failed", timestamp, savedFiles, totalBytes,
+                                        ok ? "Local snapshot saved successfully" : "No files copied"});
     spdlog::info("CloudSaveManager: Local snapshot backup for app {} finished: {} files ({} bytes)", appId, savedFiles,
                  totalBytes);
     return ok;
+}
+} // namespace
+
+bool CloudSaveManager::BackupAppSavesLocal(uint32_t appId) {
+    AppLockGuard lock(appId);
+    if (!lock.IsAcquired()) {
+        spdlog::warn("CloudSaveManager: Backup already in progress for AppID {}, skipping concurrent attempt", appId);
+        return false;
+    }
+
+    return BackupAppSavesLocalUnlocked(appId);
 }
 
 bool CloudSaveManager::BackupAppSaves(uint32_t appId, const WebDavConfig& webdav) {
@@ -384,8 +406,8 @@ bool CloudSaveManager::BackupAppSaves(uint32_t appId, const WebDavConfig& webdav
         return false;
     }
 
-    // Also save a local snapshot first as offline safeguard
-    BackupAppSavesLocal(appId);
+    // Also save a local snapshot first as offline safeguard (caller already holds AppLockGuard)
+    BackupAppSavesLocalUnlocked(appId);
 
     auto locations = SavePathResolver::LocateSaveDirectories(appId);
     if (locations.empty()) {
@@ -442,6 +464,60 @@ bool CloudSaveManager::BackupAppSaves(uint32_t appId, const WebDavConfig& webdav
     return ok;
 }
 
+void RestoreDirectoryTree(const std::string& remoteAppDir, const std::string& localDir,
+                          const std::function<WebDavResponse(const std::string&)>& propFindFn,
+                          const std::function<WebDavResponse(const std::string&)>& downloadFn, size_t& restoredFiles,
+                          size_t& totalBytes) {
+    // Recursive walk: backups preserve subdirectories (EnsureRemoteDirs on
+    // upload), so restore must descend into collections instead of skipping
+    // them - Depth:1 PROPFIND alone silently dropped nested saves.
+    std::function<void(const std::string&, const std::string&, int)> restoreDir =
+        [&](const std::string& remoteDir, const std::string& localParent, int depth) {
+            if (depth > 8) {
+                spdlog::warn("CloudSaveManager: WebDAV nesting deeper than 8 levels at {}, skipping", remoteDir);
+                return;
+            }
+            auto listing = propFindFn(remoteDir);
+            if (!listing.isSuccess()) {
+                spdlog::warn("CloudSaveManager: PROPFIND failed for {} (HTTP {})", remoteDir, listing.statusCode);
+                return;
+            }
+            for (const auto& href : ParsePropFindHrefs(listing.body)) {
+                const auto destinationPath = CloudSavePath::ResolveRestorePath(localParent, href, remoteDir);
+                if (!destinationPath) {
+                    spdlog::warn("CloudSaveManager: Skipping unsafe WebDAV restore path {}", href);
+                    continue;
+                }
+                const std::string relative = fs::relative(*destinationPath, fs::path(localParent)).generic_string();
+                const std::string encodedRelative = EncodeRemotePath(relative);
+                const bool isCollection = !href.empty() && href.back() == '/';
+                if (isCollection) {
+                    fs::create_directories(*destinationPath);
+                    restoreDir(remoteDir + "/" + encodedRelative, destinationPath->generic_string(), depth + 1);
+                    continue;
+                }
+                auto payload = downloadFn(remoteDir + "/" + encodedRelative);
+                if (!payload.isSuccess()) {
+                    spdlog::warn("CloudSaveManager: Download failed for {}/{}", remoteDir, relative);
+                    continue;
+                }
+                const std::string destination = destinationPath->generic_string();
+                std::string parentDir = fs::path(destination).parent_path().string();
+                if (!parentDir.empty())
+                    fs::create_directories(parentDir);
+                std::ofstream out(destination, std::ios::binary | std::ios::trunc);
+                if (!out) {
+                    spdlog::warn("CloudSaveManager: Cannot write {}", destination);
+                    continue;
+                }
+                out.write(payload.body.data(), static_cast<std::streamsize>(payload.body.size()));
+                totalBytes += payload.body.size();
+                ++restoredFiles;
+            }
+        };
+    restoreDir(remoteAppDir, localDir, 0);
+}
+
 bool CloudSaveManager::RestoreAppSaves(uint32_t appId, const WebDavConfig& webdav, const std::string& targetLocalDir) {
     AppLockGuard lock(appId);
     if (!lock.IsAcquired()) {
@@ -485,53 +561,11 @@ bool CloudSaveManager::RestoreAppSaves(uint32_t appId, const WebDavConfig& webda
 
         size_t restoredFiles = 0;
         size_t totalBytes = 0;
-        // Recursive walk: backups preserve subdirectories (EnsureRemoteDirs on
-        // upload), so restore must descend into collections instead of skipping
-        // them - Depth:1 PROPFIND alone silently dropped nested saves.
-        std::function<void(const std::string&, const std::string&, int)> restoreDir =
-            [&](const std::string& remoteDir, const std::string& localParent, int depth) {
-                if (depth > 8) {
-                    spdlog::warn("CloudSaveManager: WebDAV nesting deeper than 8 levels at {}, skipping", remoteDir);
-                    return;
-                }
-                auto listing = WebDavClient::PropFind(webdav, remoteDir);
-                if (!listing.isSuccess()) {
-                    spdlog::warn("CloudSaveManager: PROPFIND failed for {} (HTTP {})", remoteDir, listing.statusCode);
-                    return;
-                }
-                for (const auto& href : ParsePropFindHrefs(listing.body)) {
-                    const auto destinationPath = CloudSavePath::ResolveRestorePath(localDir, href, remoteDir);
-                    if (!destinationPath) {
-                        spdlog::warn("CloudSaveManager: Skipping unsafe WebDAV restore path {}", href);
-                        continue;
-                    }
-                    const std::string relative = fs::relative(*destinationPath, fs::path(localDir)).generic_string();
-                    const bool isCollection = href.back() == '/';
-                    if (isCollection) {
-                        fs::create_directories(*destinationPath);
-                        restoreDir(remoteDir + "/" + relative, destinationPath->generic_string(), depth + 1);
-                        continue;
-                    }
-                    auto payload = WebDavClient::DownloadFile(webdav, remoteDir + "/" + relative);
-                    if (!payload.isSuccess()) {
-                        spdlog::warn("CloudSaveManager: Download failed for {}/{}", remoteDir, relative);
-                        continue;
-                    }
-                    const std::string destination = destinationPath->generic_string();
-                    std::string parentDir = fs::path(destination).parent_path().string();
-                    if (!parentDir.empty())
-                        fs::create_directories(parentDir);
-                    std::ofstream out(destination, std::ios::binary | std::ios::trunc);
-                    if (!out) {
-                        spdlog::warn("CloudSaveManager: Cannot write {}", destination);
-                        continue;
-                    }
-                    out.write(payload.body.data(), static_cast<std::streamsize>(payload.body.size()));
-                    totalBytes += payload.body.size();
-                    ++restoredFiles;
-                }
-            };
-        restoreDir(remoteAppDir, localDir, 0);
+        RestoreDirectoryTree(
+            remoteAppDir, localDir,
+            [&webdav](const std::string& remoteDir) { return WebDavClient::PropFind(webdav, remoteDir); },
+            [&webdav](const std::string& remotePath) { return WebDavClient::DownloadFile(webdav, remotePath); },
+            restoredFiles, totalBytes);
 
         spdlog::info("CloudSaveManager: Restored {} file(s) from backup {} into {}", restoredFiles, latest.timestamp,
                      localDir);
@@ -558,7 +592,8 @@ std::vector<BackupMetadata> CloudSaveManager::ListRemoteBackups(uint32_t appId, 
 
     static const std::regex tsRegex(R"((\d{8}_\d{6}))");
     std::set<std::string> seenTimestamps;
-    for (const auto& href : ParsePropFindHrefs(resp.body)) {
+    for (const auto& rawHref : ParsePropFindHrefs(resp.body)) {
+        const std::string href = OmniPlatform::Encoding::UrlDecode(rawHref);
         for (auto it = std::sregex_iterator(href.begin(), href.end(), tsRegex); it != std::sregex_iterator(); ++it) {
             std::string ts = (*it)[1].str();
             if (seenTimestamps.insert(ts).second) {
