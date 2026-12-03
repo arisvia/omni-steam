@@ -1,12 +1,17 @@
 #include "ScriptManager.h"
 #include "omni_check.h"
 
+#include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <string>
 
 namespace fs = std::filesystem;
+
+namespace Manager {
+bool WriteAppManifestToDir(const std::string& steamAppsDir, uint32_t appId, const std::string& appName);
+} // namespace Manager
 
 void TestScriptGeneration() {
     Manager::UnlockGameSpec spec;
@@ -94,6 +99,35 @@ void TestEnsureAppManifestInvalidApp() {
     OMNI_CHECK(!res);
     std::cout << "[PASS] TestEnsureAppManifestInvalidApp\n";
 }
+
+void TestEnsureAppManifestSanitizesVdfName() {
+    std::error_code ec;
+    const fs::path tempDir = fs::temp_directory_path() / "test_omnisteam_appmanifest";
+    fs::remove_all(tempDir, ec);
+    fs::create_directories(tempDir, ec);
+
+    const std::string maliciousName = "Evil \"Game\"\r\n\"InjectedKey\"\t\t\"1\"\\tail";
+    bool ok = Manager::WriteAppManifestToDir(tempDir.generic_string(), 123456, maliciousName);
+    OMNI_CHECK(ok);
+
+    const fs::path acfPath = tempDir / "appmanifest_123456.acf";
+    OMNI_CHECK(fs::is_regular_file(acfPath));
+
+    std::ifstream in(acfPath);
+    OMNI_CHECK(in.good());
+    std::string content((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    in.close();
+
+    // Special characters must be escaped/stripped so no extra VDF key line is injected.
+    OMNI_CHECK(content.find("\n\"InjectedKey\"") == std::string::npos);
+    OMNI_CHECK(content.find("\n\t\"InjectedKey\"") == std::string::npos);
+    OMNI_CHECK(content.find("\t\"name\"\t\t\"Evil \\\"Game\\\"\\\"InjectedKey\\\"\t\t\\\"1\\\"\\\\tail\"\n") !=
+               std::string::npos);
+    OMNI_CHECK(content.find("\t\"installdir\"\t\t\"Evil _Game__InjectedKey_\t\t_1__tail\"\n") != std::string::npos);
+
+    fs::remove_all(tempDir, ec);
+    std::cout << "[PASS] TestEnsureAppManifestSanitizesVdfName\n";
+}
 void TestManifestPinGeneration() {
     // 1. Single custom manifest with explicit depot ID
     Manager::UnlockGameSpec specSingle;
@@ -121,6 +155,7 @@ int main() {
     TestScriptLifecycle();
     TestScriptDeduplicationWithDepotKeys();
     TestEnsureAppManifestInvalidApp();
+    TestEnsureAppManifestSanitizesVdfName();
     TestManifestPinGeneration();
     std::cout << "All Script Manager Tests Passed!\n";
     return 0;

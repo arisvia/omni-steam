@@ -52,8 +52,30 @@ bool CheckSteamProcess(uint32_t* outPid = nullptr) {
 
 std::string MakeHttpResponse(int statusCode, const std::string& contentType, const std::string& body) {
     std::ostringstream oss;
-    std::string statusText =
-        (statusCode == 200) ? "200 OK" : (statusCode == 404 ? "404 Not Found" : "500 Internal Server Error");
+    std::string statusText;
+    switch (statusCode) {
+        case 200:
+            statusText = "200 OK";
+            break;
+        case 400:
+            statusText = "400 Bad Request";
+            break;
+        case 401:
+            statusText = "401 Unauthorized";
+            break;
+        case 403:
+            statusText = "403 Forbidden";
+            break;
+        case 404:
+            statusText = "404 Not Found";
+            break;
+        case 413:
+            statusText = "413 Payload Too Large";
+            break;
+        default:
+            statusText = "500 Internal Server Error";
+            break;
+    }
     oss << "HTTP/1.1 " << statusText << "\r\n"
         << "Content-Type: " << contentType << "; charset=utf-8\r\n"
         << "Content-Length: " << body.length() << "\r\n"
@@ -114,6 +136,41 @@ std::string GetRequestHeader(const std::string& request, const char* name) {
     return "";
 }
 
+bool IsValidPortString(const std::string& portStr) {
+    if (portStr.empty() || portStr.size() > 5)
+        return false;
+    for (unsigned char c : portStr) {
+        if (!std::isdigit(c))
+            return false;
+    }
+    try {
+        return std::stoul(portStr) <= 65535ul;
+    } catch (...) {
+        return false;
+    }
+}
+
+bool IsValidWebDavUrl(const std::string& url) {
+    if (url.empty())
+        return false;
+    std::string lower = ToLowerCopy(url);
+    size_t schemeLen = 0;
+    if (lower.rfind("https://", 0) == 0) {
+        schemeLen = 8;
+    } else if (lower.rfind("http://", 0) == 0) {
+        schemeLen = 7;
+    } else {
+        return false;
+    }
+    if (url.size() <= schemeLen)
+        return false;
+    for (unsigned char c : url) {
+        if (c < 0x20 || c == 0x7f || std::isspace(c))
+            return false;
+    }
+    return true;
+}
+
 // Accepts "127.0.0.1[:port]", "localhost[:port]", "[::1][:port]".
 bool IsLocalAuthority(std::string authority) {
     authority = ToLowerCopy(authority);
@@ -124,12 +181,32 @@ bool IsLocalAuthority(std::string authority) {
     size_t pathSlash = authority.find_first_of("/?#");
     if (pathSlash != std::string::npos)
         authority = authority.substr(0, pathSlash);
+    if (authority.empty())
+        return false;
 
-    size_t portPos = authority.rfind(':');
-    if (portPos != std::string::npos && authority.find(']') == std::string::npos)
-        authority = authority.substr(0, portPos);
-    if (!authority.empty() && authority.back() == '.')
-        authority.pop_back();
+    if (authority.front() == '[') {
+        size_t closeBracket = authority.find(']');
+        if (closeBracket == std::string::npos)
+            return false;
+        std::string rest = authority.substr(closeBracket + 1);
+        if (!rest.empty()) {
+            if (rest.front() != ':' || !IsValidPortString(rest.substr(1)))
+                return false;
+        }
+        authority = authority.substr(0, closeBracket + 1);
+    } else {
+        if (authority.find('[') != std::string::npos || authority.find(']') != std::string::npos)
+            return false;
+        size_t firstColon = authority.find(':');
+        size_t lastColon = authority.rfind(':');
+        if (firstColon != std::string::npos && firstColon == lastColon) {
+            if (!IsValidPortString(authority.substr(lastColon + 1)))
+                return false;
+            authority = authority.substr(0, lastColon);
+        }
+        if (!authority.empty() && authority.back() == '.')
+            authority.pop_back();
+    }
 
     return authority == "127.0.0.1" || authority == "localhost" || authority == "::1" || authority == "[::1]" ||
            authority == "[0000:0000:0000:0000:0000:0000:0000:0001]";
@@ -507,17 +584,29 @@ std::string ApiRouter::HandleRequest(const std::string& request) {
             std::regex rootRegex("\"remoteRoot\"\\s*:\\s*\"([^\"]*)\"");
 
             std::smatch m;
+            const std::string oldUrl = cfg.webdavServerUrl;
             if (std::regex_search(body, m, enabledRegex))
                 cfg.cloudEnabled = (m[1].str() == "true");
-            if (std::regex_search(body, m, urlRegex))
-                cfg.webdavServerUrl = m[1].str();
+            if (std::regex_search(body, m, urlRegex)) {
+                std::string newUrl = m[1].str();
+                if (!newUrl.empty() && !IsValidWebDavUrl(newUrl)) {
+                    return MakeHttpResponse(400, "application/json",
+                                            "{\"success\":false,\"message\":\"Invalid WebDAV server URL\"}");
+                }
+                cfg.webdavServerUrl = newUrl;
+            }
+            const bool urlChanged = !oldUrl.empty() && cfg.webdavServerUrl != oldUrl;
             if (std::regex_search(body, m, userRegex))
                 cfg.webdavUsername = m[1].str();
             if (std::regex_search(body, m, passRegex)) {
                 std::string incoming = m[1].str();
                 if (incoming != kKeepPasswordMarker) {
                     cfg.webdavPassword = incoming;
+                } else if (urlChanged) {
+                    cfg.webdavPassword.clear();
                 }
+            } else if (urlChanged) {
+                cfg.webdavPassword.clear();
             }
             if (std::regex_search(body, m, rootRegex))
                 cfg.webdavRemoteRoot = m[1].str();
@@ -553,6 +642,10 @@ std::string ApiRouter::HandleRequest(const std::string& request) {
             webdav.password = cfg.webdavPassword;
             webdav.remoteRootPath =
                 cfg.webdavRemoteRoot.empty() ? OmniEndpoints::CloudSave::kDefaultRemoteRoot : cfg.webdavRemoteRoot;
+        }
+        if (!IsValidWebDavUrl(webdav.serverUrl)) {
+            return MakeHttpResponse(400, "application/json",
+                                    "{\"success\":false,\"statusCode\":0,\"message\":\"Invalid WebDAV server URL\"}");
         }
 
         auto testResp = WebDavClient::MkCol(webdav, webdav.remoteRootPath);

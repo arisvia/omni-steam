@@ -64,6 +64,21 @@ std::string SanitizeCommentLine(std::string value) {
     return value;
 }
 
+std::string EscapeVdfString(const std::string& value) {
+    std::string out;
+    out.reserve(value.size());
+    for (char c : value) {
+        if (c == '\r' || c == '\n') {
+            continue;
+        }
+        if (c == '\\' || c == '"') {
+            out.push_back('\\');
+        }
+        out.push_back(c);
+    }
+    return out;
+}
+
 bool PathIsUnder(const fs::path& child, const fs::path& parent) {
     auto cIt = child.begin();
     auto pIt = parent.begin();
@@ -246,12 +261,8 @@ std::string GetActiveSteamId64() {
 }
 } // namespace
 
-bool ScriptManager::EnsureAppManifest(uint32_t appId, const std::string& appName) {
-    if (appId == 0)
-        return false;
-
-    std::string steamAppsDir = OmniPlatform::Paths::GetSteamAppsPath();
-    if (steamAppsDir.empty())
+bool WriteAppManifestToDir(const std::string& steamAppsDir, uint32_t appId, const std::string& appName) {
+    if (appId == 0 || steamAppsDir.empty())
         return false;
 
     std::string manifestPath = steamAppsDir + "/appmanifest_" + std::to_string(appId) + ".acf";
@@ -259,8 +270,15 @@ bool ScriptManager::EnsureAppManifest(uint32_t appId, const std::string& appName
         return true; // Already exists, do not overwrite user's install state
     }
 
-    std::string name = appName.empty() ? ("App " + std::to_string(appId)) : appName;
-    std::string installDir = name;
+    std::string rawName = appName.empty() ? ("App " + std::to_string(appId)) : appName;
+    std::string name = EscapeVdfString(rawName);
+    if (name.empty()) {
+        name = "App " + std::to_string(appId);
+    }
+    std::string installDir = rawName;
+    installDir.erase(
+        std::remove_if(installDir.begin(), installDir.end(), [](char c) { return c == '\r' || c == '\n'; }),
+        installDir.end());
     // Sanitize installDir for directory name
     std::replace_if(
         installDir.begin(), installDir.end(),
@@ -269,6 +287,9 @@ bool ScriptManager::EnsureAppManifest(uint32_t appId, const std::string& appName
                    c == '\\';
         },
         '_');
+    if (installDir.empty()) {
+        installDir = "App_" + std::to_string(appId);
+    }
 
     std::string activeOwner = GetActiveSteamId64();
 
@@ -310,6 +331,14 @@ bool ScriptManager::EnsureAppManifest(uint32_t appId, const std::string& appName
         spdlog::warn("ScriptManager: Failed to write appmanifest for {}: {}", appId, e.what());
     }
     return false;
+}
+
+bool ScriptManager::EnsureAppManifest(uint32_t appId, const std::string& appName) {
+    if (appId == 0)
+        return false;
+
+    std::string steamAppsDir = OmniPlatform::Paths::GetSteamAppsPath();
+    return WriteAppManifestToDir(steamAppsDir, appId, appName);
 }
 
 bool ScriptManager::SaveGameUnlock(const UnlockGameSpec& spec, const std::string& targetDir) {

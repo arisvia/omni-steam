@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cctype>
+#include <chrono>
 #include <cstdint>
 #include <cstring>
 #include <spdlog/spdlog.h>
@@ -56,7 +57,15 @@ size_t FindHeaderValue(const std::string& headers, const char* name) {
     return pos == std::string::npos ? std::string::npos : pos + needle.length();
 }
 
-bool IsRequestComplete(const std::string& request) {
+enum class RequestReadStatus { Ok, TooLarge, Error };
+
+bool IsRequestComplete(const std::string& request, bool& outTooLarge) {
+    outTooLarge = false;
+    if (request.size() > kMaxRequestSize) {
+        outTooLarge = true;
+        return false;
+    }
+
     size_t headerEnd = request.find("\r\n\r\n");
     if (headerEnd == std::string::npos)
         return false;
@@ -72,24 +81,35 @@ bool IsRequestComplete(const std::string& request) {
     while (valuePos + digits < headerEnd && request[valuePos + digits] >= '0' && request[valuePos + digits] <= '9') {
         contentLength = contentLength * 10 + static_cast<unsigned long long>(request[valuePos + digits] - '0');
         ++digits;
-        if (contentLength > kMaxRequestSize)
-            return true;
+        if (contentLength > kMaxRequestSize) {
+            outTooLarge = true;
+            return false;
+        }
     }
     size_t bodyStart = headerEnd + 4;
+    if (contentLength > kMaxRequestSize - bodyStart) {
+        outTooLarge = true;
+        return false;
+    }
     return request.size() >= bodyStart + contentLength;
 }
 
-bool ReadFullRequest(SOCKET clientSocket, std::string& request) {
+RequestReadStatus ReadFullRequest(SOCKET clientSocket, std::string& request) {
     char buffer[16384];
     while (request.size() <= kMaxRequestSize) {
         int bytesRead = recv(clientSocket, buffer, sizeof(buffer), 0);
         if (bytesRead <= 0)
             break;
         request.append(buffer, static_cast<size_t>(bytesRead));
-        if (IsRequestComplete(request))
-            return true;
+        bool tooLarge = false;
+        if (IsRequestComplete(request, tooLarge))
+            return RequestReadStatus::Ok;
+        if (tooLarge)
+            return RequestReadStatus::TooLarge;
     }
-    return !request.empty();
+    if (request.size() > kMaxRequestSize)
+        return RequestReadStatus::TooLarge;
+    return request.empty() ? RequestReadStatus::Error : RequestReadStatus::Ok;
 }
 
 bool SendAll(SOCKET clientSocket, const std::string& data) {
@@ -120,7 +140,15 @@ void HandleClient(SOCKET clientSocket) {
     ApplyReceiveTimeout(clientSocket);
 
     std::string request;
-    if (ReadFullRequest(clientSocket, request)) {
+    RequestReadStatus readStatus = ReadFullRequest(clientSocket, request);
+    if (readStatus == RequestReadStatus::TooLarge) {
+        static const std::string kTooLargeBody = "{\"success\":false,\"message\":\"Payload Too Large\"}";
+        std::string response = "HTTP/1.1 413 Payload Too Large\r\nContent-Type: application/json; charset=utf-8\r\n"
+                               "Content-Length: " +
+                               std::to_string(kTooLargeBody.size()) +
+                               "\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n" + kTooLargeBody;
+        SendAll(clientSocket, response);
+    } else if (readStatus == RequestReadStatus::Ok) {
         std::string response;
         try {
             response = ApiRouter::HandleRequest(request);
@@ -147,12 +175,19 @@ bool WebServer::Start(const std::string& host, uint16_t port) {
 
 #if defined(OMNI_PLATFORM_WINDOWS)
     WSADATA wsaData;
-    WSAStartup(MAKEWORD(2, 2), &wsaData);
+    if (WSAStartup(MAKEWORD(2, 2), &wsaData) != 0) {
+        spdlog::error("WebServer: WSAStartup failed");
+        return false;
+    }
 #endif
 
     g_listenSocket = socket(AF_INET, SOCK_STREAM, 0);
-    if (g_listenSocket == INVALID_SOCKET)
+    if (g_listenSocket == INVALID_SOCKET) {
+#if defined(OMNI_PLATFORM_WINDOWS)
+        WSACleanup();
+#endif
         return false;
+    }
 
     int opt = 1;
     setsockopt(g_listenSocket, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char*>(&opt), sizeof(opt));
@@ -160,17 +195,31 @@ bool WebServer::Start(const std::string& host, uint16_t port) {
     sockaddr_in serverAddr{};
     serverAddr.sin_family = AF_INET;
     serverAddr.sin_port = htons(port);
-    inet_pton(AF_INET, host.c_str(), &serverAddr.sin_addr);
+    if (inet_pton(AF_INET, host.c_str(), &serverAddr.sin_addr) != 1) {
+        spdlog::error("WebServer: Invalid IPv4 bind address: {}", host);
+        closesocket(g_listenSocket);
+        g_listenSocket = INVALID_SOCKET;
+#if defined(OMNI_PLATFORM_WINDOWS)
+        WSACleanup();
+#endif
+        return false;
+    }
 
     if (bind(g_listenSocket, reinterpret_cast<sockaddr*>(&serverAddr), sizeof(serverAddr)) == SOCKET_ERROR) {
         closesocket(g_listenSocket);
         g_listenSocket = INVALID_SOCKET;
+#if defined(OMNI_PLATFORM_WINDOWS)
+        WSACleanup();
+#endif
         return false;
     }
 
     if (listen(g_listenSocket, 16) == SOCKET_ERROR) {
         closesocket(g_listenSocket);
         g_listenSocket = INVALID_SOCKET;
+#if defined(OMNI_PLATFORM_WINDOWS)
+        WSACleanup();
+#endif
         return false;
     }
 
@@ -217,6 +266,10 @@ void WebServer::Stop() {
 
     if (g_acceptThread.joinable()) {
         g_acceptThread.join();
+    }
+
+    for (int i = 0; i < 200 && g_activeClients.load() > 0; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
 
 #if defined(OMNI_PLATFORM_WINDOWS)

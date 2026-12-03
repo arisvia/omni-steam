@@ -195,10 +195,14 @@ void DepotKeyStore::Initialize(const std::string& binFilePath) {
     bool loadedFromCache = false;
     size_t localCount = 0;
     for (const auto& p : searchPaths) {
-        if (!p.empty() && fs::exists(p)) {
+        std::error_code ec;
+        if (!p.empty() && fs::is_regular_file(p, ec) && !ec) {
             std::ifstream inFile(p, std::ios::binary | std::ios::ate);
             if (inFile) {
                 std::streamsize fileSize = inFile.tellg();
+                if (fileSize <= 0) {
+                    continue;
+                }
                 inFile.seekg(0, std::ios::beg);
                 std::vector<uint8_t> buffer(static_cast<size_t>(fileSize));
                 if (inFile.read(reinterpret_cast<char*>(buffer.data()), fileSize)) {
