@@ -227,7 +227,8 @@ uint8_t* BuildPooledFrame(uint32_t eMsgWithFlag, const uint8_t* pHdr, uint32_t c
     outHdr->headerLength = cbHdr;
     if (cbHdr)
         std::memcpy(poolBuf + sizeof(MsgHdr), pHdr, cbHdr);
-    std::memcpy(poolBuf + sizeof(MsgHdr) + cbHdr, newBody.data(), newBody.size());
+    if (!newBody.empty())
+        std::memcpy(poolBuf + sizeof(MsgHdr) + cbHdr, newBody.data(), newBody.size());
     *outSize = static_cast<uint32_t>(totalSize);
     return poolBuf;
 }
@@ -1046,6 +1047,8 @@ HOOK_FUNC(RecvPkt, void*, void* pThis, CNetPacket* pPacket) {
     TryDeliverCloud(pThis, pPacket);
     TryDeliverStats(pThis, pPacket);
     // 2. Intercept native received packets
+    uint8_t* const origData = pPacket->m_pubData;
+    const uint32_t origSize = pPacket->m_cubData;
     if (pPacket->m_cubData >= sizeof(MsgHdr)) {
         uint32_t eMsg = 0, cbHdr = 0, cbBody = 0;
         const uint8_t *pHdr = nullptr, *pBody = nullptr;
@@ -1096,7 +1099,13 @@ HOOK_FUNC(RecvPkt, void*, void* pThis, CNetPacket* pPacket) {
         }
     }
 
-    return oRecvPkt ? oRecvPkt(pThis, pPacket) : nullptr;
+    const bool rewritten = (pPacket->m_pubData != origData || pPacket->m_cubData != origSize);
+    void* ret = oRecvPkt ? oRecvPkt(pThis, pPacket) : nullptr;
+    if (rewritten) {
+        pPacket->m_pubData = origData;
+        pPacket->m_cubData = origSize;
+    }
+    return ret;
 }
 
 // Deliver queued Legacy CD-Key responses by borrowing the carrier packet for one

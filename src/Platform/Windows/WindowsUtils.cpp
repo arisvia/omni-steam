@@ -66,7 +66,6 @@ uintptr_t ByteSearch::FindPatternInModule(const std::string& moduleName, const s
 }
 static std::atomic<bool> g_httpAllowInsecureTls{false};
 static std::atomic<bool> g_watchRunning{false};
-static std::thread g_watchThread;
 
 void Http::SetAllowInsecureTls(bool allowed) {
     g_httpAllowInsecureTls.store(allowed, std::memory_order_relaxed);
@@ -101,7 +100,7 @@ bool DirectoryWatch::StartWatch(const std::vector<std::string>& directories, Cal
         return false;
 
     g_watchRunning.store(true);
-    g_watchThread = std::thread([directories, onChange]() {
+    std::thread([directories, onChange]() {
         std::vector<HANDLE> changeHandles;
         for (const auto& dir : directories) {
             if (fs::exists(dir)) {
@@ -140,20 +139,14 @@ bool DirectoryWatch::StartWatch(const std::vector<std::string>& directories, Cal
         for (HANDLE h : changeHandles) {
             FindCloseChangeNotification(h);
         }
-    });
-    // ponytail: process teardown leaves the detached watcher to the OS; add a controlled
-    // shutdown hook if explicit DLL hot-unload is ever required.
-    g_watchThread.detach();
+        // ponytail: process teardown leaves the detached watcher to the OS; add a controlled
+        // shutdown hook if explicit DLL hot-unload is ever required.
+    }).detach();
     return true;
 }
 
 void DirectoryWatch::StopWatch() {
-    if (g_watchRunning.load()) {
-        g_watchRunning.store(false);
-        if (g_watchThread.joinable()) {
-            g_watchThread.join();
-        }
-    }
+    g_watchRunning.store(false);
 }
 Http::Response Http::Get(const std::string& url, int timeoutMs, const char* userAgent) {
     Response res;
@@ -233,7 +226,7 @@ Http::Response Http::Get(const std::string& url, int timeoutMs, const char* user
             return res;
         }
 
-        DWORD redirectPolicy = WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS;
+        DWORD redirectPolicy = WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP;
         WinHttpSetOption(hRequest, WINHTTP_OPTION_REDIRECT_POLICY, &redirectPolicy, sizeof(redirectPolicy));
 
         // Opt-in only (security.allow_insecure_tls): skipping chain validation lets a MITM
@@ -263,11 +256,42 @@ Http::Response Http::Get(const std::string& url, int timeoutMs, const char* user
                     if (WinHttpQueryHeaders(hRequest, WINHTTP_QUERY_LOCATION, WINHTTP_HEADER_NAME_BY_INDEX,
                                             locBuf.data(), &locSize, WINHTTP_NO_HEADER_INDEX)) {
                         std::string nextUrl = Encoding::WideToUtf8(locBuf.data());
-                        if (nextUrl.rfind("/", 0) == 0) {
+                        if (nextUrl.rfind("//", 0) == 0) {
+                            std::string scheme = (urlComp.nScheme == INTERNET_SCHEME_HTTPS) ? "https:" : "http:";
+                            nextUrl = scheme + nextUrl;
+                        } else if (nextUrl.rfind("/", 0) == 0) {
                             std::string scheme = (urlComp.nScheme == INTERNET_SCHEME_HTTPS) ? "https://" : "http://";
                             std::string host = Encoding::WideToUtf8(hostName);
                             nextUrl = scheme + host + nextUrl;
                         }
+
+                        std::wstring wNextUrl = Encoding::Utf8ToWide(nextUrl);
+                        URL_COMPONENTS nextComp{};
+                        nextComp.dwStructSize = sizeof(nextComp);
+                        nextComp.dwHostNameLength = static_cast<DWORD>(-1);
+                        nextComp.dwUrlPathLength = static_cast<DWORD>(-1);
+                        nextComp.dwExtraInfoLength = static_cast<DWORD>(-1);
+                        nextComp.dwSchemeLength = static_cast<DWORD>(-1);
+                        if (!WinHttpCrackUrl(wNextUrl.c_str(), static_cast<DWORD>(wNextUrl.length()), 0, &nextComp) ||
+                            !IsSupportedHttpScheme(nextComp.nScheme)) {
+                            res.statusCode = 0;
+                            res.body.clear();
+                            res.error = "Unsupported redirect URL scheme (only http and https are allowed)";
+                            WinHttpCloseHandle(hRequest);
+                            WinHttpCloseHandle(hConnect);
+                            WinHttpCloseHandle(hSession);
+                            return res;
+                        }
+                        if (urlComp.nScheme == INTERNET_SCHEME_HTTPS && nextComp.nScheme != INTERNET_SCHEME_HTTPS) {
+                            res.statusCode = 0;
+                            res.body.clear();
+                            res.error = "Refused HTTPS-to-HTTP redirect downgrade";
+                            WinHttpCloseHandle(hRequest);
+                            WinHttpCloseHandle(hConnect);
+                            WinHttpCloseHandle(hSession);
+                            return res;
+                        }
+
                         currentUrl = nextUrl;
                         WinHttpCloseHandle(hRequest);
                         WinHttpCloseHandle(hConnect);

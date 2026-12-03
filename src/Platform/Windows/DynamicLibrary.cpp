@@ -24,16 +24,26 @@ DynamicLibrary::ModuleHandle DynamicLibrary::GetLoadedModule(const std::string& 
     }
 
     HANDLE hProcess = GetCurrentProcess();
-    HMODULE hMods[1024];
+    std::vector<HMODULE> mods(1024);
     DWORD cbNeeded = 0;
-    if (EnumProcessModules(hProcess, hMods, sizeof(hMods), &cbNeeded)) {
-        DWORD count = cbNeeded / sizeof(HMODULE);
-        char modName[MAX_PATH];
-        for (DWORD i = 0; i < count; i++) {
-            if (GetModuleBaseNameA(hProcess, hMods[i], modName, sizeof(modName))) {
-                if (_stricmp(modName, name.c_str()) == 0) {
-                    return reinterpret_cast<ModuleHandle>(hMods[i]);
-                }
+    for (int attempt = 0; attempt < 4; ++attempt) {
+        if (!EnumProcessModules(hProcess, mods.data(), static_cast<DWORD>(mods.size() * sizeof(HMODULE)), &cbNeeded)) {
+            return nullptr;
+        }
+        if (cbNeeded <= mods.size() * sizeof(HMODULE)) {
+            break;
+        }
+        mods.resize(cbNeeded / sizeof(HMODULE));
+    }
+    size_t count = static_cast<size_t>(cbNeeded) / sizeof(HMODULE);
+    if (count > mods.size()) {
+        count = mods.size();
+    }
+    char modName[MAX_PATH];
+    for (size_t i = 0; i < count; ++i) {
+        if (GetModuleBaseNameA(hProcess, mods[i], modName, sizeof(modName))) {
+            if (_stricmp(modName, name.c_str()) == 0) {
+                return reinterpret_cast<ModuleHandle>(mods[i]);
             }
         }
     }

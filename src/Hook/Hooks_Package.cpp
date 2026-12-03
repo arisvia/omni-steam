@@ -117,15 +117,37 @@ template <typename T> bool FastRemoveValue(CUtlVector<T>* pVec, T value) {
     return false;
 }
 
+struct BroadcastGuard {
+    std::atomic<bool>& flag;
+    bool acquired = false;
+
+    explicit BroadcastGuard(std::atomic<bool>& f) : flag(f) {
+        bool expected = false;
+        acquired = flag.compare_exchange_strong(expected, true, std::memory_order_acq_rel);
+    }
+
+    ~BroadcastGuard() {
+        if (acquired) {
+            flag.store(false, std::memory_order_release);
+        }
+    }
+
+    BroadcastGuard(const BroadcastGuard&) = delete;
+    BroadcastGuard& operator=(const BroadcastGuard&) = delete;
+};
+
 bool MarkLicenseAsChangedAndProcessUpdates() {
     Hooks_CallBack::PostLicensesUpdated();
-    if (!AtomicLoadPtr(g_pCUser) || !oMarkLicenseAsChanged || !oProcessPendingLicenseUpdates || g_inBroadcast.load()) {
+    void* cuser = AtomicLoadPtr(g_pCUser);
+    if (!cuser || !oMarkLicenseAsChanged || !oProcessPendingLicenseUpdates) {
         return false;
     }
-    g_inBroadcast.store(true);
-    oMarkLicenseAsChanged(AtomicLoadPtr(g_pCUser), kInjectedPackageId, true);
-    oProcessPendingLicenseUpdates(AtomicLoadPtr(g_pCUser));
-    g_inBroadcast.store(false);
+    BroadcastGuard guard(g_inBroadcast);
+    if (!guard.acquired) {
+        return false;
+    }
+    oMarkLicenseAsChanged(cuser, kInjectedPackageId, true);
+    oProcessPendingLicenseUpdates(cuser);
     spdlog::info("Hooks_Package: Dispatched AppLicensesChanged notification to Steam UI");
     return true;
 }
@@ -304,16 +326,25 @@ void UpdateInjectedPackages() {
     auto desiredApps = CollectDesiredAppIds();
     auto desiredDepots = CollectDesiredDepotIds();
 
+    bool updated = false;
     {
         std::lock_guard<std::mutex> lock(g_injectMutex);
         if (g_pInjectedPackage) {
             ApplyDesiredLicenseDelta(g_pInjectedPackage, desiredApps, desiredDepots);
-        } else {
-            void* cpi = AtomicLoadPtr(g_pCPackageInfo);
-            if (cpi && oGetPackageInfo) {
-                oGetPackageInfo(cpi, kInjectedPackageId, kInjectedPkgAccessToken);
+            updated = true;
+        }
+    }
+
+    if (!updated) {
+        void* cpi = AtomicLoadPtr(g_pCPackageInfo);
+        if (cpi && oGetPackageInfo) {
+            PackageInfo* pPkg =
+                reinterpret_cast<PackageInfo*>(oGetPackageInfo(cpi, kInjectedPackageId, kInjectedPkgAccessToken));
+            if (pPkg) {
+                InitFakeLicenseOnce(pPkg);
             }
         }
+        return;
     }
 
     spdlog::info("Hooks_Package: Prepared injected package payload with {} apps and {} depots", desiredApps.size(),

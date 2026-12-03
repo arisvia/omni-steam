@@ -61,7 +61,6 @@ struct LoadedModule {
 LoadedModule ResolveModule(const std::string& name) {
     LoadedModule m;
     m.name = name;
-    auto hModule = OmniPlatform::DynamicLibrary::GetLoadedModule(name);
     m.base = OmniPlatform::BinaryParser::GetModuleBase(name);
     std::string modulePath = OmniPlatform::DynamicLibrary::GetLoadedModulePath(name);
     m.hash = !modulePath.empty() ? OmniPlatform::Hash::Sha256File(modulePath) : "";
