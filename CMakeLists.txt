@@ -511,8 +511,8 @@ if(BUILD_TESTS)
     add_test(NAME NetPacketWireTests COMMAND test_net_packet_wire)
 
     # 11. Concurrent donor cache writes and persistent record integrity
-    add_executable(test_stats_cache tests/test_stats_cache.cpp src/Utils/Metadata/StatsClient.cpp)
-    target_link_libraries(test_stats_cache PRIVATE OmniPlatform)
+    add_executable(test_stats_cache tests/test_stats_cache.cpp src/Utils/Metadata/StatsClient.cpp src/Utils/Config/Config.cpp src/Utils/Config/LuaConfig.cpp)
+    target_link_libraries(test_stats_cache PRIVATE OmniPlatform tomlplusplus::tomlplusplus ${LUA_LIB_TARGET})
     add_test(NAME StatsCacheTests COMMAND test_stats_cache)
 endif()
 
