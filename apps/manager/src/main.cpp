@@ -19,6 +19,10 @@
 #include <string>
 #include <unordered_map>
 #include <vector>
+#include <chrono>
+#include <ctime>
+#include <iomanip>
+#include <sstream>
 
 #if defined(OMNI_PLATFORM_WINDOWS)
 #include <windows.h>
@@ -40,7 +44,7 @@ int main(int argc, char* argv[]) {
     std::string currentExe = OmniPlatform::Process::GetExecutablePath();
     if (!currentExe.empty()) {
         OmniPlatform::Paths::RegisterManagerExecutablePath(currentExe);
-        // Refresh user-level autostart entry if previously registered so path stays current
+        // Refresh the user-level autostart entry only if one is already registered (never creates it)
         Manager::DaemonService::RefreshAutostart();
     }
 
@@ -68,6 +72,8 @@ int main(int argc, char* argv[]) {
             std::cout << "  remove <appid>        Remove an unlocked game Lua script\n";
             std::cout << "  import-ticket <file>  Import Denuvo binary ticket (.bin / .txt)\n";
             std::cout << "  backup [appid]        Backup game saves to configured WebDAV / local repository\n";
+            std::cout << "                        Options: --silent, --if-stale <seconds> (silent only: skip if a\n";
+            std::cout << "                        successful backup happened within the window)\n";
             std::cout << "  restore <appid>       Restore game saves from WebDAV\n";
             std::cout << "  daemon [port]         Run background daemon (WebServer + event processor)\n";
             std::cout << "======================================================\n\n";
@@ -348,10 +354,19 @@ int main(int argc, char* argv[]) {
         if (cmd == "backup") {
             bool silent = false;
             uint32_t targetAppId = 0;
+            long ifStaleSeconds = 0; // --if-stale <seconds>: skip if a recent backup succeeded within the window
             for (int i = 2; i < argc; ++i) {
                 std::string arg = argv[i];
                 if (arg == "--silent" || arg == "-s") {
                     silent = true;
+                } else if (arg == "--if-stale") {
+                    if (i + 1 < argc) {
+                        try {
+                            ifStaleSeconds = std::stol(argv[++i]);
+                        } catch (...) {
+                            ifStaleSeconds = 0;
+                        }
+                    }
                 } else if (targetAppId == 0) {
                     try {
                         targetAppId = static_cast<uint32_t>(std::stoul(arg));
@@ -378,6 +393,29 @@ int main(int argc, char* argv[]) {
                                   << " in Steam properties.\n";
                     }
                     return 0;
+                }
+                // --if-stale (silent hook fallback channel only): dedupe against a backup the daemon
+                // event channel may have already completed for this game exit.
+                if (silent && ifStaleSeconds > 0) {
+                    auto status = Manager::CloudSaveManager::GetSyncStatus(targetAppId);
+                    if (status && status->action == "backup" && status->status == "success") {
+                        std::tm tmBuf{};
+                        std::istringstream ts(status->timestamp); // YYYYMMDD_HHMMSS (GetCurrentTimestamp)
+                        ts >> std::get_time(&tmBuf, "%Y%m%d_%H%M%S");
+                        if (!ts.fail()) {
+                            std::time_t backupTime = std::mktime(&tmBuf); // local time, matches GetCurrentTimestamp
+                            if (backupTime != static_cast<std::time_t>(-1)) {
+                                std::time_t now = std::time(nullptr);
+                                double ageSeconds = std::difftime(now, backupTime);
+                                if (ageSeconds >= 0 && ageSeconds < static_cast<double>(ifStaleSeconds)) {
+                                    spdlog::info("Skipping backup for AppID {}: last successful backup {}s ago "
+                                                 "(--if-stale {}s)",
+                                                 targetAppId, static_cast<long>(ageSeconds), ifStaleSeconds);
+                                    return 0;
+                                }
+                            }
+                        }
+                    }
                 }
                 if (!silent) {
                     std::cout << "[OmniSteam] Backing up saves for AppID " << targetAppId
@@ -450,6 +488,8 @@ int main(int argc, char* argv[]) {
         spdlog::error("Failed to bind WebServer on port {}", port);
         return 1;
     }
+    // Default dashboard mode also consumes <cache>/events/game_exit/*.json
+    Manager::DaemonService::StartEventPolling();
 
     std::cout << "\n======================================================\n";
     std::cout << " [OmniSteam] Manager Dashboard Ready! (v" << OMNISTEAM_VERSION << ")\n";
@@ -460,6 +500,7 @@ int main(int argc, char* argv[]) {
     while (Manager::WebServer::IsRunning()) {
         OmniPlatform::Thread::Sleep(1000);
     }
+    Manager::DaemonService::StopEventPolling();
 
     return 0;
 }

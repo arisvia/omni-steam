@@ -12,6 +12,7 @@
 #include <regex>
 #include <spdlog/spdlog.h>
 #include <string>
+#include <mutex>
 #include <thread>
 #include <vector>
 
@@ -31,6 +32,9 @@ namespace Manager {
 namespace {
 
 std::atomic<bool> g_daemonRunning{false};
+std::atomic<bool> g_pollRunning{false};
+std::thread g_pollThread;
+std::mutex g_pollMutex;
 
 #if defined(OMNI_PLATFORM_WINDOWS)
 constexpr UINT kTrayCallback = WM_APP + 1;
@@ -243,12 +247,15 @@ void ProcessPendingGameExitEvents() {
 }
 
 void EventPollLoop() {
-    while (g_daemonRunning.load()) {
+    while (g_pollRunning.load()) {
         try {
             ProcessPendingGameExitEvents();
         } catch (...) {
         }
-        std::this_thread::sleep_for(std::chrono::seconds(2));
+        // Sleep in short slices so StopEventPolling joins promptly
+        for (int i = 0; i < 20 && g_pollRunning.load(); ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        }
     }
 }
 
@@ -262,29 +269,33 @@ void DaemonService::RefreshAutostart() {
 
 #if defined(OMNI_PLATFORM_WINDOWS)
     HKEY hKey = nullptr;
-    if (RegOpenKeyExA(HKEY_CURRENT_USER, "Software\\Microsoft\\Windows\\CurrentVersion\\Run", 0, KEY_SET_VALUE,
-                      &hKey) == ERROR_SUCCESS) {
-        std::string cmd = "\"" + currentExe + "\" daemon";
-        RegSetValueExA(hKey, "OmniSteamDaemon", 0, REG_SZ, reinterpret_cast<const BYTE*>(cmd.c_str()),
-                       static_cast<DWORD>(cmd.size() + 1));
+    if (RegOpenKeyExA(HKEY_CURRENT_USER, "Software\\Microsoft\\Windows\\CurrentVersion\\Run", 0,
+                      KEY_QUERY_VALUE | KEY_SET_VALUE, &hKey) == ERROR_SUCCESS) {
+        // Only refresh an entry the user previously registered; never create one implicitly
+        if (RegQueryValueExA(hKey, "OmniSteamDaemon", nullptr, nullptr, nullptr, nullptr) == ERROR_SUCCESS) {
+            std::string cmd = "\"" + currentExe + "\" daemon";
+            RegSetValueExA(hKey, "OmniSteamDaemon", 0, REG_SZ, reinterpret_cast<const BYTE*>(cmd.c_str()),
+                           static_cast<DWORD>(cmd.size() + 1));
+        }
         RegCloseKey(hKey);
     }
 #else
     const char* home = std::getenv("HOME");
     if (!home)
         return;
-    std::string autostartDir = std::string(home) + "/.config/autostart";
+    std::string desktopFile = std::string(home) + "/.config/autostart/omnisteam-daemon.desktop";
+    // Only refresh an entry the user previously registered; never create one implicitly
     std::error_code ec;
-    fs::create_directories(autostartDir, ec);
-    std::string desktopFile = autostartDir + "/omnisteam-daemon.desktop";
-    std::ofstream out(desktopFile);
-    if (out) {
-        out << "[Desktop Entry]\n"
-            << "Type=Application\n"
-            << "Name=OmniSteam Daemon\n"
-            << "Exec=" << currentExe << " daemon\n"
-            << "Hidden=false\n"
-            << "X-GNOME-Autostart-enabled=true\n";
+    if (fs::exists(desktopFile, ec)) {
+        std::ofstream out(desktopFile);
+        if (out) {
+            out << "[Desktop Entry]\n"
+                << "Type=Application\n"
+                << "Name=OmniSteam Daemon\n"
+                << "Exec=" << currentExe << " daemon\n"
+                << "Hidden=false\n"
+                << "X-GNOME-Autostart-enabled=true\n";
+        }
     }
 #endif
 }
@@ -298,7 +309,7 @@ int DaemonService::RunDaemon(uint16_t webPort) {
     spdlog::info("DaemonService: Starting OmniSteam Daemon on web port {}...", webPort);
 
     // 1. Start event polling thread to consume <cache>/events/game_exit/*.json
-    std::thread pollThread(EventPollLoop);
+    StartEventPolling();
 
     // 2. Start WebServer, then keep the daemon alive through the Windows tray.
     bool serverStarted = WebServer::Start("127.0.0.1", webPort);
@@ -312,12 +323,27 @@ int DaemonService::RunDaemon(uint16_t webPort) {
     }
 
     g_daemonRunning.store(false);
-    if (pollThread.joinable()) {
-        pollThread.join();
-    }
+    StopEventPolling();
     WebServer::Stop();
     spdlog::info("DaemonService: OmniSteam Daemon stopped.");
     return 0;
+}
+
+void DaemonService::StartEventPolling() {
+    std::lock_guard<std::mutex> lock(g_pollMutex);
+    if (g_pollRunning.load()) {
+        return; // already polling; never stack threads
+    }
+    g_pollRunning.store(true);
+    g_pollThread = std::thread(EventPollLoop);
+}
+
+void DaemonService::StopEventPolling() {
+    std::lock_guard<std::mutex> lock(g_pollMutex);
+    g_pollRunning.store(false);
+    if (g_pollThread.joinable()) {
+        g_pollThread.join();
+    }
 }
 
 } // namespace Manager

@@ -102,6 +102,7 @@ void MonitorGameLifecycle(AppId_t appId, const char* exePath) {
         spdlog::info("Hooks_Misc: Game process '{}' (AppID {}, PID {}) terminated", exeName, appId, targetPid);
 
         // 1. Write an event file into <cache>/events/game_exit/ for the daemon to poll and consume
+        bool eventWritten = false;
         try {
             std::string eventsDir =
                 (fs::path(OmniPlatform::Paths::GetCacheDirectory()) / "events" / "game_exit").generic_string();
@@ -111,15 +112,25 @@ void MonitorGameLifecycle(AppId_t appId, const char* exePath) {
             if (out) {
                 out << "{\"appId\":" << appId << ",\"pid\":" << targetPid << ",\"timestamp\":" << std::time(nullptr)
                     << "}\n";
+                eventWritten = true;
                 spdlog::info("Hooks_Misc: Emitted game exit event file: {}", eventPath);
             }
         } catch (...) {
         }
 
-        // 2. Fallback to spawning temporary background CLI if manager executable is found
+        // 2. Fallback to spawning temporary background CLI if manager executable is found.
+        //    When the event file was written, the daemon/dashboard event channel is the primary
+        //    backup path; delay this fallback and let the manager dedupe via --if-stale so a
+        //    single game exit does not produce two sequential backups.
         std::string managerExe = OmniPlatform::Paths::GetManagerExecutablePath();
         if (!managerExe.empty()) {
+            if (eventWritten) {
+                OmniPlatform::Thread::Sleep(8000);
+            }
             std::string cmd = "\"" + managerExe + "\" backup " + std::to_string(appId) + " --silent";
+            if (eventWritten) {
+                cmd += " --if-stale 30";
+            }
 #if defined(OMNI_PLATFORM_WINDOWS)
             STARTUPINFOA si{};
             si.cb = sizeof(si);
