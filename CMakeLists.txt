@@ -553,15 +553,6 @@ if(CLANG_TIDY_BIN)
         COMMENT "Running clang-tidy static analysis..."
     )
 endif()
-# CPack Multi-Platform Packaging
-# ---------------------------------------------------------------------------
-set(CPACK_PACKAGE_NAME "OmniSteam")
-set(CPACK_PACKAGE_VENDOR "arisvia")
-set(CPACK_PACKAGE_VERSION "1.0.0")
-set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "Universal Cross-Platform Steam Enhancement & Unlocker")
-set(CPACK_GENERATOR "TGZ;ZIP")
-if(UNIX AND NOT APPLE)
-    set(CPACK_GENERATOR "TGZ;DEB")
-    set(CPACK_DEBIAN_PACKAGE_MAINTAINER "arisvia")
-endif()
-include(CPack)
+# Packaging is done by .github/workflows/release.yml (per-platform core/cli
+# archives with .sha256 sidecars). CPack was configured here but had zero
+# install() rules and no workflow consumer - it only produced empty packages.

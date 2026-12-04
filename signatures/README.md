@@ -154,3 +154,11 @@ resolutions are an independent third opinion on the same names. Its scan step
 matches `<sha16>-steamclient.so` style names by suffix and **fails** if a
 non-empty scan root yields no library at all, so "the inputs were never opened"
 can no longer masquerade as "the client has no symbols".
+
+## Idle anchors
+
+`CloseAppCloud` (CUserRemoteStorage slot 24) is published on all three platforms
+but has **no runtime consumer**: the cloud-popup suppression is implemented at
+the protocol layer (`Cloud.*` RPC interception in Hooks_NetPacket), not by
+hooking this vtable slot. The anchor is kept as a verified reference point for
+future remote-storage work; it does not gate the smoke suite.

@@ -22,8 +22,8 @@ OmniSteam 采用 **"隐身注入核心 (Headless Core) + 独立管理面板 (Dec
 | :--- | :--- | :--- | :--- |
 | 注入载体 | `xinput1_4.dll` 代理劫持 | `LD_PRELOAD`（脚本；Manager 未自动化） | `DYLD_INSERT_LIBRARIES`（手动） |
 | Hook 引擎 (funchook) | ✅ | ✅ | ✅（universal 构建；arm64 下 mprotect 行为待真机验证） |
-| 函数特征签名库 | ✅ 10 函数（内置特征 + 上游同步 + vtable 移植 + 被调指纹） | ✅ 11 函数（限定名 string-xref + 跨 ABI vtable 锚点移植 + 被调指纹） | ✅ 11 函数（同左，经 Mach-O rebase 解析） |
-| 所有权/解密/请求码解锁 | ✅ | ⚠️ 所有权/解密/请求码/成就链路锚点已齐，`GetPackageInfo` 已派生；仍缺 `CUtlMemoryGrow`/`MarkLicenseAsChanged`/`ProcessPendingLicenseUpdates` 与 `steamui` 侧 `FillInAppOverview` | ⚠️ 同左 |
+| 函数特征签名库 | ✅ 15 函数（内置特征 + 上游同步 + vtable 移植 + 被调指纹 + license 双链） | ✅ 16 函数（限定名 string-xref + 跨 ABI vtable 锚点移植 + 被调指纹 + license 双链；另含 `OptedInMaskImpl` 兜底） | ✅ 16 函数双 slice（同左，经 Mach-O rebase 解析；`rva`/`rva_arm64` 按加载 slice 选择） |
+| 所有权/解密/请求码解锁 | ✅ | ✅ 主链路锚点齐备（含 `GetPackageInfo`、license 双链、`FillInAppOverview` 被调证明）；`CUtlMemoryGrow` 设计挂起（malloc 兜底，见 ROADMAP §2.2） | ✅ 同左（arm64 slice 原生机制覆盖） |
 | Manager CLI/Web/云存档 | ✅ | ✅ | ✅ |
 
 ---
@@ -151,7 +151,7 @@ OmniSteam 采用 **"隐身注入核心 (Headless Core) + 独立管理面板 (Dec
 ├─ apps/manager/src/         Manager 三层架构 + 业务模块（见 §4）
 ├─ plugins/decky-omnisteam/  Steam Deck Decky Loader 插件
 ├─ scripts/                  Linux/SteamOS 安装与启动脚本
-├─ tests/                    九个 CTest 套件（见 TESTING.md）
+├─ tests/                    十四个 CTest 套件（见 TESTING.md）
 ├─ tools/                    check_code.py 质检、depot_key_tool.py / process_issue_key.py 密钥工具、
 │                            harvest_signatures.py / derive_signatures.py 多平台签名采集与派生工具、
 │                            sync_upstream_patterns.py 上游锚点同步（锚点→派生→验证）

@@ -17,7 +17,7 @@ file_output = true
 [manifest]
 # Depot Manifest 授权请求码上游服务。
 # 预设可选 "omnisteam" (默认，映射到主服务), "opensteamtool" (兼容别名), "steamrun", "wudrm"，或填写自建的完整 Base URL。
-# 解析结果会持久缓存至 cache/manifest_request_codes.bin，失败结果 10 分钟内不重复请求。
+# 解析结果会持久缓存至 cache/manifest_request_codes.bin；瞬时上游失败不缓存，下次 Steam 重试可立即切换恢复的镜像。
 url = "omnisteam"
 
 [dlc]
