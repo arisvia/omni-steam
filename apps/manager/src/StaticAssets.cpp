@@ -446,6 +446,7 @@ const char* kRawIndexHtml = R"rawhtml(<!DOCTYPE html>
             <div class="status-indicators">
                 <button class="btn-secondary" id="langToggleBtn" style="font-size:11.5px; padding:5px 10px; font-family:var(--font-mono);" onclick="toggleLanguage()">🌐 EN</button>
                 <button class="btn-primary" style="font-size:12px; padding:5px 12px; display:flex; align-items:center; gap:6px; cursor:pointer;" onclick="openCloudModal()"><span data-i18n="cloudBtn">☁️ 云存档设置</span></button>
+                <button class="btn-secondary" style="font-size:12px; padding:5px 12px; display:flex; align-items:center; gap:6px; cursor:pointer;" onclick="openDoctorModal()"><span data-i18n="doctorBtn">🩺 系统自检</span></button>
                 <div class="status-pill">
                     <span id="steamDot" class="dot"></span>
                     <span id="steamStatusText">Steam: ...</span>
@@ -587,9 +588,35 @@ const char* kRawIndexHtml = R"rawhtml(<!DOCTYPE html>
                     <input type="text" id="webdavRoot" placeholder="OmniSteam_Saves" style="width:100%; padding:8px 12px; background:var(--bg-base); border:1px solid var(--border); border-radius:6px; color:#fff; font-size:13px;">
                 </div>
                 <div id="cloudTestMsg" style="font-size:12px; min-height:18px;"></div>
+                <div style="border-top:1px solid var(--border); padding-top:12px;">
+                    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
+                        <span style="font-size:12.5px; font-weight:600; color:var(--text-muted);" data-i18n="cloudHistoryTitle">🕘 最近同步记录</span>
+                        <button class="btn-secondary" style="padding:3px 8px; font-size:11px;" onclick="loadCloudStatus()"><span data-i18n="btnRefresh">🔄 刷新</span></button>
+                    </div>
+                    <div id="cloudStatusList" style="display:flex; flex-direction:column; gap:6px; max-height:160px; overflow-y:auto;">
+                        <div class="empty-placeholder" style="padding:14px 0; font-size:12px;" data-i18n="cloudHistoryEmpty">暂无同步记录</div>
+                    </div>
+                </div>
                 <div style="display:flex; justify-content:flex-end; gap:10px; margin-top:6px;">
                     <button class="btn-secondary" id="btnTestCloud" onclick="testCloudConnection()"><span data-i18n="btnTest">🔍 测试连接</span></button>
                     <button class="btn-primary" onclick="saveCloudConfig()"><span data-i18n="btnSave">💾 保存配置</span></button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Doctor System Diagnostics Modal -->
+    <div class="modal-mask" id="doctorModal" style="display:none;">
+        <div class="modal-box" style="max-width:600px;">
+            <div style="display:flex; justify-content:space-between; align-items:center; padding:18px 24px; border-bottom:1px solid var(--border);">
+                <h3 style="font-size:16px; font-weight:700; display:flex; align-items:center; gap:8px;" data-i18n="doctorTitle">🩺 系统自检 (Doctor)</h3>
+                <button class="modal-close-btn" style="position:static; width:28px; height:28px;" onclick="closeDoctorModal()">✕</button>
+            </div>
+            <div class="modal-body" style="gap:12px; padding:20px 24px;">
+                <div id="doctorSummary" style="display:flex; gap:10px; align-items:center; font-size:13px;"></div>
+                <div id="doctorList" style="display:flex; flex-direction:column; gap:8px; max-height:52vh; overflow-y:auto;"></div>
+                <div style="display:flex; justify-content:flex-end; margin-top:4px;">
+                    <button class="btn-primary" id="btnRerunDoctor" onclick="runDoctor()"><span data-i18n="btnRerunDoctor">🔄 重新检测</span></button>
                 </div>
             </div>
         </div>
@@ -658,7 +685,24 @@ const char* kRawIndexHtml = R"rawhtml(<!DOCTYPE html>
                 btnEnable: "启用",
                 btnDelete: "删除",
                 statusActive: "已启用",
-                statusDisabled: "已停用"
+                statusDisabled: "已停用",
+                doctorBtn: "🩺 系统自检",
+                doctorTitle: "🩺 系统自检 (Doctor)",
+                btnRerunDoctor: "🔄 重新检测",
+                doctorHealthy: "系统健康",
+                doctorAttention: "需要关注",
+                doctorRunning: "正在检测...",
+                doctorPass: "通过",
+                doctorWarn: "警告",
+                doctorError: "错误",
+                doctorInfo: "信息",
+                cloudHistoryTitle: "🕘 最近同步记录",
+                cloudHistoryEmpty: "暂无同步记录",
+                cloudActionBackup: "备份",
+                cloudActionRestore: "恢复",
+                cloudStatusSuccess: "成功",
+                cloudStatusFailed: "失败",
+                cloudStatusProgress: "进行中"
             },
             en: {
                 langToggle: "🌐 中文",
@@ -698,7 +742,24 @@ const char* kRawIndexHtml = R"rawhtml(<!DOCTYPE html>
                 btnEnable: "Enable",
                 btnDelete: "Delete",
                 statusActive: "Active",
-                statusDisabled: "Disabled"
+                statusDisabled: "Disabled",
+                doctorBtn: "🩺 Doctor",
+                doctorTitle: "🩺 System Diagnostics (Doctor)",
+                btnRerunDoctor: "🔄 Re-run",
+                doctorHealthy: "System Healthy",
+                doctorAttention: "Attention Required",
+                doctorRunning: "Running diagnostics...",
+                doctorPass: "Pass",
+                doctorWarn: "Warning",
+                doctorError: "Error",
+                doctorInfo: "Info",
+                cloudHistoryTitle: "🕘 Recent Sync History",
+                cloudHistoryEmpty: "No sync history yet",
+                cloudActionBackup: "Backup",
+                cloudActionRestore: "Restore",
+                cloudStatusSuccess: "Success",
+                cloudStatusFailed: "Failed",
+                cloudStatusProgress: "In progress"
             }
         };
 
@@ -1091,6 +1152,112 @@ const char* kRawIndexHtml = R"rawhtml(<!DOCTYPE html>
                 passInput.placeholder = savedHasPassword ? '已保存（留空保持不变）' : '••••••••';
                 document.getElementById('webdavRoot').value = cfg.remoteRoot || 'OmniSteam_Saves';
             } catch(e) {}
+            loadCloudStatus();
+        }
+        function formatBytes(n) {
+            n = Number(n) || 0;
+            if (n < 1024) return n + ' B';
+            if (n < 1048576) return (n / 1024).toFixed(1) + ' KB';
+            if (n < 1073741824) return (n / 1048576).toFixed(1) + ' MB';
+            return (n / 1073741824).toFixed(2) + ' GB';
+        }
+        function cloudStatusColor(status) {
+            if (status === 'success') return 'var(--success)';
+            if (status === 'failed') return 'var(--danger)';
+            return 'var(--warning)';
+        }
+        function cloudStatusLabel(status) {
+            if (status === 'success') return t('cloudStatusSuccess');
+            if (status === 'failed') return t('cloudStatusFailed');
+            return t('cloudStatusProgress');
+        }
+        async function loadCloudStatus() {
+            const box = document.getElementById('cloudStatusList');
+            if (!box) return;
+            try {
+                const res = await fetch('/api/cloud/status');
+                const list = await res.json();
+                if (!Array.isArray(list) || list.length === 0) {
+                    box.innerHTML = `<div class="empty-placeholder" style="padding:14px 0; font-size:12px;">${t('cloudHistoryEmpty')}</div>`;
+                    return;
+                }
+                list.sort((a, b) => String(b.timestamp || '').localeCompare(String(a.timestamp || '')));
+                box.innerHTML = '';
+                list.slice(0, 20).forEach(s => {
+                    const action = s.action === 'restore' ? t('cloudActionRestore') : t('cloudActionBackup');
+                    const row = document.createElement('div');
+                    row.style.cssText = 'display:flex; justify-content:space-between; align-items:center; gap:8px; background:var(--bg-base); border:1px solid var(--border); border-radius:6px; padding:6px 10px; font-size:11.5px;';
+                    row.innerHTML = `
+                        <span style="display:flex; gap:6px; align-items:center; overflow:hidden;">
+                            <strong style="color:var(--primary);">App ${escapeHtml(s.appId)}</strong>
+                            <span style="color:var(--text-muted);">${action}</span>
+                            <span style="color:var(--text-sub);">${escapeHtml(s.timestamp || '')}</span>
+                        </span>
+                        <span style="display:flex; gap:8px; align-items:center; flex-shrink:0;">
+                            <span style="color:var(--text-sub);">${escapeHtml(s.fileCount || 0)}f / ${formatBytes(s.totalBytes)}</span>
+                            <strong style="color:${cloudStatusColor(s.status)};">${cloudStatusLabel(s.status)}</strong>
+                        </span>`;
+                    box.appendChild(row);
+                });
+            } catch(e) {
+                box.innerHTML = `<div class="empty-placeholder" style="padding:14px 0; font-size:12px;">${t('cloudHistoryEmpty')}</div>`;
+            }
+        }
+        function openDoctorModal() {
+            document.getElementById('doctorModal').style.display = 'flex';
+            runDoctor();
+        }
+        function closeDoctorModal() {
+            document.getElementById('doctorModal').style.display = 'none';
+        }
+        function doctorLevelMeta(level) {
+            if (level === 'pass') return { label: t('doctorPass'), color: 'var(--success)', icon: '✅' };
+            if (level === 'warning') return { label: t('doctorWarn'), color: 'var(--warning)', icon: '⚠️' };
+            if (level === 'error') return { label: t('doctorError'), color: 'var(--danger)', icon: '❌' };
+            return { label: t('doctorInfo'), color: 'var(--text-muted)', icon: 'ℹ️' };
+        }
+        async function runDoctor() {
+            const summary = document.getElementById('doctorSummary');
+            const list = document.getElementById('doctorList');
+            const btn = document.getElementById('btnRerunDoctor');
+            btn.disabled = true;
+            summary.innerHTML = `<span style="color:var(--text-muted);">${t('doctorRunning')}</span>`;
+            list.innerHTML = '';
+            try {
+                const res = await fetch('/api/doctor');
+                const report = await res.json();
+                const healthy = !!report.overallHealthy;
+                summary.innerHTML = `
+                    <strong style="color:${healthy ? 'var(--success)' : 'var(--warning)'};">${healthy ? '✅ ' + t('doctorHealthy') : '⚠️ ' + t('doctorAttention')}</strong>
+                    <span style="color:var(--text-sub); font-size:12px;">${escapeHtml(report.passCount || 0)} ${t('doctorPass')} · ${escapeHtml(report.warningCount || 0)} ${t('doctorWarn')} · ${escapeHtml(report.errorCount || 0)} ${t('doctorError')}</span>`;
+                let lastCat = '';
+                (report.items || []).forEach(item => {
+                    if (item.category !== lastCat) {
+                        lastCat = item.category;
+                        const cat = document.createElement('div');
+                        cat.style.cssText = 'font-size:11px; font-weight:700; color:var(--text-sub); text-transform:uppercase; letter-spacing:0.5px; margin-top:6px;';
+                        cat.textContent = item.category;
+                        list.appendChild(cat);
+                    }
+                    const meta = doctorLevelMeta(item.level);
+                    const row = document.createElement('div');
+                    row.style.cssText = 'background:var(--bg-base); border:1px solid var(--border); border-left:3px solid ' + meta.color + '; border-radius:6px; padding:8px 12px;';
+                    let html = `<div style="display:flex; justify-content:space-between; gap:8px; align-items:center;">
+                            <strong style="font-size:12.5px;">${meta.icon} ${escapeHtml(item.name)}</strong>
+                            <span style="font-size:11px; color:${meta.color}; flex-shrink:0;">${meta.label}</span>
+                        </div>
+                        <div style="font-size:11.5px; color:var(--text-muted); margin-top:3px; line-height:1.5;">${escapeHtml(item.message)}</div>`;
+                    if (item.recommendation) {
+                        html += `<div style="font-size:11px; color:var(--primary); margin-top:4px;">💡 ${escapeHtml(item.recommendation)}</div>`;
+                    }
+                    row.innerHTML = html;
+                    list.appendChild(row);
+                });
+            } catch(e) {
+                summary.innerHTML = `<span style="color:var(--danger);">❌ ${escapeHtml(String(e))}</span>`;
+            } finally {
+                btn.disabled = false;
+            }
         }
         function closeCloudModal() {
             document.getElementById('cloudModal').style.display = 'none';
@@ -1163,6 +1330,7 @@ const char* kRawIndexHtml = R"rawhtml(<!DOCTYPE html>
             } else {
                 alert(`备份失败: ${data.message || '请先在云存档设置中配置有效的 WebDAV 服务器'}`);
             }
+            loadCloudStatus();
         }
         async function restoreSaves(appId, nameEncoded) {
             const name = decodeURIComponent(nameEncoded);
@@ -1178,6 +1346,7 @@ const char* kRawIndexHtml = R"rawhtml(<!DOCTYPE html>
             } else {
                 alert(`恢复失败: ${data.message || '未检测到可用的云端备份'}`);
             }
+            loadCloudStatus();
         }
 
         async function toggleScript(pathEncoded, enable) {
