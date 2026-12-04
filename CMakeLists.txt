@@ -574,8 +574,17 @@ endif()
 
 find_program(CLANG_TIDY_BIN clang-tidy)
 if(CLANG_TIDY_BIN)
+    # Analyze translation units only: passing headers makes clang-tidy compile
+    # each one standalone (no compile_commands entry -> wrong flags, spurious
+    # errors). Header diagnostics still surface via HeaderFilterRegex when the
+    # owning .cpp includes them.
+    file(GLOB_RECURSE ALL_CXX_TRANSLATION_UNITS
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/apps/*.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/*.cpp"
+    )
     add_custom_target(lint
-        COMMAND ${CLANG_TIDY_BIN} -p ${CMAKE_BINARY_DIR} ${ALL_CXX_SOURCE_FILES}
+        COMMAND ${CLANG_TIDY_BIN} -p ${CMAKE_BINARY_DIR} --quiet ${ALL_CXX_TRANSLATION_UNITS}
         COMMENT "Running clang-tidy static analysis..."
     )
 endif()

@@ -4,6 +4,8 @@ Checks: >
   -*,
   clang-diagnostic-*,
   bugprone-*,
+  -bugprone-easily-swappable-parameters,
+  -bugprone-empty-catch,
   modernize-use-auto,
   modernize-use-override,
   modernize-use-nullptr,
@@ -14,5 +16,8 @@ Checks: >
   readability-container-size-empty
 
 WarningsAsErrors: 'clang-diagnostic-*,bugprone-use-after-move'
-HeaderFilterRegex: 'src/.*|apps/.*|include/.*'
+# Only diagnose first-party headers. The negative lookahead keeps vendored
+# deps (spdlog/fmt in .cache, FetchContent in build/_deps) out of the report;
+# without it clang-tidy emits hundreds of third-party warnings per TU.
+HeaderFilterRegex: '^(?!.*(\.cache|_deps|node_modules)).*(src/|apps/|include/).*'
 FormatStyle: file

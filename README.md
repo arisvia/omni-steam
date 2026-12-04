@@ -30,7 +30,7 @@ Linux x64 (含 Steam Deck / SteamOS) 与 macOS (universal) 的注入载体、Man
 - **Manager CLI + Web 仪表盘 (`omnisteam`)**：
   - Steam Store 实时检索（AppID / DLC 树）、一键生成解锁脚本并自动匹配 `depotkeys.bin`（23 万+ 条，CDN 四镜像自动同步）；
   - 嵌入式 Web 面板（回环绑定、并发处理、请求完整性校验），支持 Steam Deck 掌机操作；
-  - Doctor 系统自检、Core 安装器（本地产物 / GitHub Release 自动部署）。
+  - Doctor 系统自检面板（逐项健康诊断 + 修复建议）、云同步历史记录、Core 安装器（本地产物 / GitHub Release 自动部署）。
 - **WebDAV 云存档**：跨平台存档智能探测（userdata / Proton compatdata / macOS 原生路径）、时间戳多版本全量快照备份与按位置还原（本地与远端各保留最近 5 份）。
 - **Steam Deck 原生插件 (`plugins/decky-omnisteam`)**：接入 Decky Loader 快捷菜单，Python 后端直连本地 Manager（脚本列表 / 解锁 / 存档备份 / URL-Token 设置）。
 
