@@ -23,6 +23,7 @@ import json
 import sys
 import time
 import urllib.request
+from pathlib import Path
 
 # Published hook keys expected from the steamclient module on every platform.
 CORE_HOOKS = [

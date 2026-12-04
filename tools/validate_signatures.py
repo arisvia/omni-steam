@@ -45,12 +45,16 @@ from derive_signatures import (  # noqa: E402
     parse_pe,
     transfer_via_map,
 )
+from harvest_signatures import find_steam_libraries  # noqa: E402
 
 # targets whose owning method also carries a unique, fully-qualified VProf
 # literal - i.e. the ones reachable by BOTH mechanisms.
 CROSS_CHECKS: dict[str, str] = {
     "RecvPkt": "CCMInterface::RecvPkt",
     "BBuildAndAsyncSendFrame": "CWebSocketConnection::BBuildAndAsyncSendFrame",
+    # vtable slot 0 on CUserAppInfo is a string-keyed getter, NOT this target.
+    # Only accept AppData when its qualified VProf literal independently agrees.
+    "GetOrAddAppData": "CAppInfoCache::GetOrAddAppData",
 }
 
 # GetPackageInfo is non-virtual, so the anchor map cannot name it. Its second
@@ -310,12 +314,7 @@ def main() -> int:
 
     anchor_map = json.loads(args.map_path.read_text(encoding="utf-8"))
     total_checked = total_failed = scanned = 0
-    for path in sorted(args.scan_root.rglob("*")):
-        if not path.is_file():
-            continue
-        name = path.name.lower()
-        if "steamclient" not in name and "steamui" not in name:
-            continue
+    for path in find_steam_libraries(args.scan_root):
         img = load_image(path)
         scanned += 1
         checked, failed = validate(img, anchor_map)

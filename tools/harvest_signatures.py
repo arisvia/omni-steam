@@ -33,7 +33,6 @@ c++filt). PE parsing uses `pefile` if installed, otherwise falls back to
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import os
 import re
@@ -43,12 +42,17 @@ import struct
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from _common import platform_dir, sha256_file  # noqa: E402
+
 # Target functions: canonical name -> list of distinctive substrings that are
 # matched against BOTH raw mangled symbols and demangled names (case-folded).
 TARGETS: dict[str, list[str]] = {
     "CheckAppOwnership": ["checkappownership"],
     "ConfigStore_GetBinary": ["configstore", "getbinary", "loaddepotdecryptionkey"],
     "GetPackageInfo": ["getpackageinfo"],
+    "GetOrAddAppData": ["getoraddappdata"],
     "MarkLicenseAsChanged": ["marklicenseaschanged"],
     "ProcessPendingLicenseUpdates": ["processpendinglicenseupdates"],
     "BBuildAndAsyncSendFrame": ["bbuildandasyncsendframe", "buildandasendframe"],
@@ -68,14 +72,6 @@ binary_sha256 = "{sha256}"
 [functions]
 {function_entries}
 """
-
-
-def sha256_file(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as fh:
-        for chunk in iter(lambda: fh.read(1 << 20), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
 
 
 def run_tool(argv: list[str]) -> str:
@@ -262,14 +258,6 @@ def harvest(binary: Path, out_dir: Path, kind: str | None) -> tuple[int, int]:
         if name not in resolved:
             print(f"[harvest]   UNRESOLVED: {name}")
     return 0, len(resolved)
-
-
-def platform_dir(kind: str) -> str:
-    """Canonical platform directory consumed by PatternLoader's remote tier
-    (see PatternLoader::GetSignaturePlatformDir) and by the collect step of
-    signature-harvest.yml.
-    """
-    return {"pe": "windows-x64", "macho": "macos-universal", "elf": "linux-x64"}[kind]
 
 
 def detect_kind(binary: Path) -> str:

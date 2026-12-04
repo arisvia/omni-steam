@@ -1,21 +1,20 @@
 #!/usr/bin/env python3
-"""Static shape probe for the GetOrAddAppData <-> GetAppDataFromAppInfo alias.
+"""Static ABI gate for CAppInfoCache::GetOrAddAppData.
 
-The runtime hook (Hooks_Misc) expects CAppInfoCache::GetOrAddAppData with the
-MSVC x64 signature (void* pCache /*rcx*/, uint32_t appId /*edx*/, bool bCreate
-/*r8b*/) returning CAppData*. The derive pipeline publishes the CUserAppInfo
-vtable-slot anchor under the name GetAppDataFromAppInfo. Before the alias is
-trusted at runtime, this probe disassembles the derived function in the real
-client binary and checks the calling-convention shape:
+The runtime hook (Hooks_Misc) expects the MSVC x64 signature
+(void* pCache /*rcx*/, uint32_t appId /*edx*/, bool bCreate /*r8b*/) returning
+CAppData*. A former CUserAppInfo::GetAppDataFromAppInfo vtable alias instead
+takes (rcx, edx, const char* /*r8*/, bool* /*r9*/). Accepting it makes Steam
+pass 0/1 to memchr as a pointer, so merely seeing "r8" is not a valid gate.
 
-  HARD gates (exit 1 on failure):
-    - arg2 (edx, direct or via stack spill) is consumed
-    - arg3 (r8b/r8d, direct or via stack spill) is consumed
-  Corroboration (warnings only):
-    - direct call sites from the derived ProcessPendingLicenseUpdates /
-      CheckAppOwnership bodies into the candidate (license-pipeline proximity)
+HARD gates (exit 1 on failure):
+  - the canonical name GetOrAddAppData is published directly (no old alias)
+  - arg2 (edx) is consumed as the application ID
+  - arg3 is consumed as a byte-sized boolean (r8b), not a string pointer
+  - the qualified CAppInfoCache VProf literal belongs to this function
 
-Usage (Windows PE client only; Linux/macOS rely on the dynamic hook-smoke):
+Usage (Windows PE client; the derive stage applies the same named literal to
+Linux/macOS, whose runtime symbol tables are checked separately):
     python tools/verify_appdata_alias.py \
         --binary "C:/Program Files (x86)/Steam/steamclient64.dll" \
         --signatures-dir smoke-cache/signatures/windows-x64 [--json]
@@ -31,7 +30,8 @@ import struct
 import sys
 from pathlib import Path
 
-CANDIDATE = "GetAppDataFromAppInfo"
+CANDIDATE = "GetOrAddAppData"
+VPROF_LITERAL = b"CAppInfoCache::GetOrAddAppData"
 RELATED = ["ProcessPendingLicenseUpdates", "CheckAppOwnership"]
 
 
@@ -106,32 +106,39 @@ def read_toml_rvas(signatures_dir, sha256):
 
 
 def reg_usage(insns):
-    """Tracks direct edx/r8 usage plus stack-spill round trips."""
-    direct = {"edx": False, "r8": False}
-    spills = {}  # stack offset string -> arg family
-    for ins in insns:
-        ops = ins.op_str
-        if re.search(r"\bedx\b", ops):
-            direct["edx"] = True
-        if re.search(r"\br8[bwd]?\b", ops):
-            direct["r8"] = True
-        m = re.match(r"mov\s+(byte|dword|qword)\s+ptr\s+\[rsp\s*\+\s*(0x[0-9a-f]+|\d+)\],\s*(edx|r8[bwd]?)$", ops)
-        if m:
-            fam = "edx" if m.group(3) == "edx" else "r8"
-            spills[m.group(2)] = fam
-    spilled = {"edx": False, "r8": False}
-    for ins in insns:
-        for slot, fam in spills.items():
-            if re.search(r"\[rsp\s*\+\s*" + re.escape(slot) + r"\]", ins.op_str):
-                # a reload/consumer of the spilled argument
-                if not ins.mnemonic.startswith("mov") or ins.op_str.split(",")[0].find("[rsp") < 0:
-                    spilled[fam] = True
-    return {
-        "edx": direct["edx"] or spilled["edx"],
-        "r8": direct["r8"] or spilled["r8"],
-        "edx_direct": direct["edx"],
-        "r8_direct": direct["r8"],
-    }
+    """Require the two integer/byte arguments, not incidental pointer traffic.
+
+    The old string-keyed alias reads r8 as a 64-bit const char* and uses r9 for
+    a bool output. In particular, ``mov rdi, r8`` and ``mov byte ptr [r9], 0``
+    must NOT be treated as proof of a boolean third argument. Capturing r8b is
+    the MSVC spelling of the actual cache method's third-argument prologue.
+    """
+    arg2 = any(re.search(r"\bedx\b", ins.op_str) for ins in insns[:24])
+    arg3 = any(ins.mnemonic == "movzx" and re.search(r"(?:^|,\s*)r8b$", ins.op_str) for ins in insns[:24])
+    return {"edx": arg2, "r8": arg3}
+
+
+def literal_owners(data, sections, rva_to_off, image_base, pdata, md):
+    """Map the unique VProf literal to its exact PE function extent."""
+    literals = [m.start() for m in re.finditer(re.escape(VPROF_LITERAL + b"\0"), data)]
+    owners = set()
+    for s in sections:
+        off = s["rawptr"]
+        for pos in range(off, max(off, off + s["rawsize"] - 6)):
+            if data[pos] not in (0x48, 0x4C) or data[pos + 1] != 0x8D or data[pos + 2] & 0xC7 != 0x05:
+                continue
+            site = s["vaddr"] + pos - off
+            disp = struct.unpack_from("<i", data, pos + 3)[0]
+            target_off = rva_to_off(site + 7 + disp)
+            if target_off not in literals:
+                continue
+            insns = list(md.disasm(data[pos:pos + 7], image_base + site))
+            if len(insns) != 1 or insns[0].mnemonic != "lea":
+                continue
+            extent = find_function(pdata, site)
+            if extent is not None:
+                owners.add(extent)
+    return sorted(owners)
 
 
 def call_sites(text_bytes, text_rva, candidate_rva):
@@ -172,11 +179,15 @@ def main():
     if extent is None:
         fail(f"no .pdata entry covers candidate RVA 0x{cand_rva:x}")
     begin, end = extent
-    off = rva_to_off(begin)
-    body = data[off:off + (end - begin)]
+    # Reuse the harvester's MSVC hot/cold cluster decoder: .pdata subdivides
+    # one function, and inline assertion traps are not end-of-function markers.
+    from derive_signatures import license_cluster, parse_pe as load_pe_image
     md = Cs(CS_ARCH_X86, CS_MODE_64)
-    insns = list(md.disasm(body, image_base + begin))
+    image = load_pe_image(Path(args.binary))
+    insns, covered = license_cluster(image, cand_rva, md)
     usage = reg_usage(insns)
+    owners = literal_owners(data, sections, rva_to_off, image_base, pdata, md)
+    literal_ok = len(owners) == 1 and owners[0][0] in covered
 
     related_extents = {}
     for name in RELATED:
@@ -193,25 +204,29 @@ def main():
                 if b <= site < e:
                     callers.append({"related": name, "call_rva": hex(site)})
 
-    hard_ok = usage["edx"] and usage["r8"]
+    hard_ok = usage["edx"] and usage["r8"] and literal_ok
     report = {
         "binary_sha256": sha,
         "toml": toml_name,
         "candidate": CANDIDATE,
         "candidate_rva": hex(cand_rva),
-        "function_size": end - begin,
+        "function_size": (insns[-1].address + insns[-1].size - (image_base + begin)) if insns else 0,
         "instruction_count": len(insns),
         "arg2_edx_consumed": usage["edx"],
-        "arg3_r8_consumed": usage["r8"],
+        "arg3_r8b_consumed": usage["r8"],
+        "vprof_function_rva": hex(owners[0][0]) if len(owners) == 1 else None,
+        "vprof_literal_owned": literal_ok,
         "license_pipeline_callers": callers,
         "pass": hard_ok,
     }
     if args.json:
         print(json.dumps(report, indent=2))
     else:
-        print(f"candidate {CANDIDATE} @ {hex(cand_rva)} ({end - begin} bytes, {len(insns)} insns) from {toml_name}")
-        print(f"  arg2 edx consumed: {usage['edx']} (direct={usage['edx_direct']})")
-        print(f"  arg3 r8  consumed: {usage['r8']} (direct={usage['r8_direct']})")
+        print(f"candidate {CANDIDATE} @ {hex(cand_rva)} ({report['function_size']} bytes, "
+              f"{len(insns)} insns) from {toml_name}")
+        print(f"  arg2 edx consumed: {usage['edx']}")
+        print(f"  arg3 r8b consumed as bool: {usage['r8']}")
+        print(f"  qualified VProf literal owned: {literal_ok}")
         if callers:
             for c in callers:
                 print(f"  corroboration: called from {c['related']} at {c['call_rva']}")

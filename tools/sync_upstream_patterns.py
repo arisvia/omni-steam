@@ -29,12 +29,15 @@ Usage:
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import re
 import sys
 import urllib.request
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from _common import sha256_file  # noqa: E402
 
 BLOCK_RE = re.compile(r"^\[0x([0-9A-Fa-f]+)\]$", re.M)
 FIELD_RE = re.compile(r'^(\w+)\s*=\s*"(.*)"\s*$', re.M)
@@ -42,14 +45,6 @@ FIELD_RE = re.compile(r'^(\w+)\s*=\s*"(.*)"\s*$', re.M)
 MIN_SOLID_BYTES = 14
 MIN_TOTAL_BYTES = 18
 MAX_TOTAL_BYTES = 48
-
-
-def sha256_file(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as fh:
-        for chunk in iter(lambda: fh.read(1 << 20), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
 
 
 def fetch_text(url: str) -> str | None:

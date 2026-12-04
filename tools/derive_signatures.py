@@ -28,12 +28,15 @@ optional (only the callee-fingerprint tier needs it, and is skipped without it).
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import re
 import struct
 import sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from _common import sha256_file  # noqa: E402  (re-exported for sibling tools)
 
 # Canonical target -> probe substrings. A probe must be unique enough that all
 # of its in-image occurrences are plausibly owned by the target function or its
@@ -64,6 +67,10 @@ STRING_PROBES: dict[str, list[str]] = {
     # so that platform still reports n/a rather than a wrong RVA.
     "FillInAppOverview": ["CSteamUIAppController::FillInAppOverview", "FillInAppOverview"],
     "RecvPkt": ["CCMInterface::RecvPkt"],
+    # CUserAppInfo::GetAppDataFromAppInfo (the old vtable-slot-0 alias) is a
+    # different, string-keyed function. This qualified budget literal names
+    # the actual (this, appId, bool bCreate) cache lookup on all three ABIs.
+    "GetOrAddAppData": ["CAppInfoCache::GetOrAddAppData"],
     # License subsystem entry points. These are NOT the three Package-0
     # targets (CUtlMemoryGrow / MarkLicenseAsChanged /
     # ProcessPendingLicenseUpdates) - they are the anchored callers whose
@@ -94,12 +101,6 @@ kind = "{kind}"
 [functions]
 {function_entries}
 """
-def sha256_file(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as fh:
-        for chunk in iter(lambda: fh.read(1 << 20), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
 
 
 def parse_reference_toml(path: Path) -> dict[str, int]:
@@ -439,7 +440,7 @@ def parse_pe(path: Path) -> Image:
     machine = struct.unpack_from("<H", d, pe_off + 4)[0]
     if machine != 0x8664 or magic != 0x20B:
         raise ValueError(f"{path.name}: not a 64-bit PE image (64-bit targets only)")
-    img.base = struct.unpack_from("<Q" if magic == 0x20B else "<I", d, opt_off + 24)[0]
+    img.base = struct.unpack_from("<Q", d, opt_off + 24)[0]
     sec_off = opt_off + opt_size
     for i in range(num_sections):
         off = sec_off + i * 40
@@ -721,7 +722,6 @@ def _parse_macho_chained(img: Image, segments: list[tuple[int, int, int]], off: 
                     slot_va += nxt * stride
 
 
-CPU_X86_64 = 0x01000007
 CPU_ARM64 = 0x0100000C
 
 
@@ -847,20 +847,6 @@ def find_string_vas(img: Image, probe: str) -> list[int]:
     return vas
 
 
-def find_xrefs(text_va: int, text: bytes, target_va: int) -> list[int]:
-    """VAs of RIP-relative LEA/MOV instructions in .text referencing target_va.
-
-    x86-64 only: REX.W lea/mov r64, [rip+disp32] (48/4C 8D/8B, modrm mod=0 rm=5).
-    """
-    xrefs: list[int] = []
-    for i in range(len(text) - 7):
-        if text[i] in (0x48, 0x4C) and text[i + 1] in (0x8D, 0x8B) and (text[i + 2] & 0xC7) == 0x05:
-            disp = struct.unpack_from("<i", text, i + 3)[0]
-            if text_va + i + 7 + disp == target_va:
-                xrefs.append(text_va + i)
-    return xrefs
-
-
 PAD_BYTES = {0xCC, 0x90, 0x00}
 TERM_BYTES = {0xC3, 0xC9, 0xCB}  # ret / leave / retf
 
@@ -898,9 +884,9 @@ def recover_function_start(text_va: int, text: bytes, xref_va: int) -> int | Non
 def build_xref_index(text_va: int, text: bytes) -> dict[int, list[int]]:
     """One pass over .text collecting every RIP-relative LEA/MOV target.
 
-    find_xrefs() rescans the whole code section per probe; with a 30 MB .text
-    and a handful of probes that is tens of seconds of pure repetition. The
-    index costs a single pass and makes each probe lookup O(1).
+    A per-probe scan would rescan the whole code section for every probe; with
+    a 30 MB .text and a handful of probes that is tens of seconds of pure
+    repetition. The index costs a single pass and makes each probe lookup O(1).
     """
     index: dict[int, list[int]] = {}
     for i in range(len(text) - 7):
@@ -1066,11 +1052,15 @@ def is_package_cache_accessor(img: Image, rva: int, md) -> bool:
     return root and nodes and stride and key and creates
 
 
-def derive_callee_fingerprints(img: Image) -> tuple[dict[str, dict], list[dict]]:
+def derive_callee_fingerprints(
+    img: Image, anchors: dict[str, dict] | None = None
+) -> tuple[dict[str, dict], list[dict]]:
+    """`anchors` may carry precomputed string-tier results (derive(img)[0]);
+    None re-derives them, keeping standalone callers working."""
     md = _arm64_capstone() if img.cpu_type == CPU_ARM64 else _capstone()
     if md is None:
         return {}, [{"target": "GetPackageInfo", "status": "skipped", "reason": "capstone not installed"}]
-    callers, _ = derive(img)
+    callers = anchors if anchors is not None else derive(img)[0]
     anchor = callers.get(PACKAGE_CACHE_CALLER)
     if not anchor:
         return {}, [{"target": "GetPackageInfo", "status": "unresolved",
@@ -1385,10 +1375,12 @@ def pe_public_entry(img: Image, rva: int, md) -> int | None:
     return best
 
 
-def license_producer(img: Image, md) -> tuple[int | None, int | None, list]:
-    """Producer chain: BParseResponseMessage string anchor -> Mark -> drain."""
+def license_producer(img: Image, md, anchors: dict[str, dict] | None = None) -> tuple[int | None, int | None, list]:
+    """Producer chain: BParseResponseMessage string anchor -> Mark -> drain.
+    `anchors` may carry precomputed string-tier results (derive(img)[0])."""
     details: list[dict] = []
-    anchors, _ = derive(img)
+    if anchors is None:
+        anchors, _ = derive(img)
     anchor = anchors.get(LICENSE_PRODUCER_ANCHOR)
     if not anchor:
         return None, None, [{"target": "license-trio", "status": "unresolved",
@@ -1476,11 +1468,12 @@ def license_via_rtti(img: Image, md) -> tuple[int | None, int | None, list]:
     return mark, pplu, details
 
 
-def derive_license_trio(img: Image) -> tuple[dict[str, dict], list[dict]]:
+def derive_license_trio(img: Image, anchors: dict[str, dict] | None = None) -> tuple[dict[str, dict], list[dict]]:
+    """`anchors` may carry precomputed string-tier results (derive(img)[0])."""
     md = _arm64_capstone() if img.cpu_type == CPU_ARM64 else _capstone()
     if md is None:
         return {}, [{"target": "license-trio", "status": "skipped", "reason": "capstone not installed"}]
-    mark_p, pplu_p, det_p = license_producer(img, md)
+    mark_p, pplu_p, det_p = license_producer(img, md, anchors=anchors)
     mark_r, pplu_r, det_r = license_via_rtti(img, md)
     details = det_p + det_r
     resolved: dict[str, dict] = {}
@@ -1675,7 +1668,7 @@ def arm64_has_pending_drain_shape(img: Image, rva: int, md_arm) -> bool:
         for ins in seq
     )
     has_call = any(ins.mnemonic == "bl" for ins in seq)
-    return tags == 1 and has_call and (pointer_stride or index_stride)
+    return has_call and (pointer_stride or index_stride)
 
 
 def arm64_call_sites_to(img: Image, target_va: int) -> set[int]:
@@ -2060,13 +2053,13 @@ def main() -> int:
         resolved.setdefault(name, meta)
     details.extend(string_details)
 
-    fp_resolved, fp_details = derive_callee_fingerprints(img)
+    fp_resolved, fp_details = derive_callee_fingerprints(img, anchors=string_resolved)
     for name, meta in fp_resolved.items():
         resolved.setdefault(name, meta)
     details.extend(fp_details)
     if fp_resolved:
         print(f"[derive] callee-fingerprint tier: {', '.join(sorted(fp_resolved))}")
-    trio_resolved, trio_details = derive_license_trio(img)
+    trio_resolved, trio_details = derive_license_trio(img, anchors=string_resolved)
     for name, meta in trio_resolved.items():
         resolved.setdefault(name, meta)
     details.extend(trio_details)
@@ -2095,6 +2088,7 @@ def main() -> int:
     if kind == "macho" and img.cpu_type != CPU_ARM64 and CPU_ARM64 in macho_slice_cpus(args.binary):
         arm_img = parse_macho(args.binary, CPU_ARM64)
         arm_resolved, arm_details = derive(arm_img)
+        arm_string = dict(arm_resolved)  # pure string tier, before vtable merge
         details.extend(arm_details)
         arm_refs: list[tuple[str, int, str]] = []
         for name, meta in resolved.items():
@@ -2107,10 +2101,10 @@ def main() -> int:
                 if ti_name:
                     arm_refs.append((name, slot, ti_name))
         merge_arm64_mechanism(arm_resolved, transfer_via_vtable(arm_img, arm_refs), details)
-        arm_fp, arm_fp_details = derive_callee_fingerprints(arm_img)
+        arm_fp, arm_fp_details = derive_callee_fingerprints(arm_img, anchors=arm_string)
         details.extend(arm_fp_details)
         merge_arm64_mechanism(arm_resolved, arm_fp, details)
-        arm_trio, arm_trio_details = derive_license_trio(arm_img)
+        arm_trio, arm_trio_details = derive_license_trio(arm_img, anchors=arm_string)
         details.extend(arm_trio_details)
         merge_arm64_mechanism(arm_resolved, arm_trio, details)
         arm_ui, arm_ui_details = derive_ui_overview(arm_img, arm_resolved)

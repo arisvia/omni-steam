@@ -51,7 +51,6 @@ Exit status:
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import re
 import sys
@@ -60,6 +59,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _common import platform_dir, sha256_file  # noqa: E402
 
 from derive_signatures import (  # noqa: E402
     CPU_ARM64,
@@ -467,14 +467,10 @@ def verify(binary: Path, toml: Path, shift: int = 0) -> list[AnchorReport]:
 
 
 def toml_for(binary: Path, signatures: Path) -> Path | None:
-    digest = hashlib.sha256()
-    with binary.open("rb") as fh:
-        for chunk in iter(lambda: fh.read(1 << 20), b""):
-            digest.update(chunk)
-    short = digest.hexdigest()[:16]
+    short = sha256_file(binary)[:16]
     head = binary.open("rb").read(2)
     kind = {b"\x7fE": "elf", b"MZ": "pe"}.get(head, "macho")
-    cand = signatures / {"pe": "windows-x64", "macho": "macos-universal", "elf": "linux-x64"}[kind] / f"{short}.toml"
+    cand = signatures / platform_dir(kind) / f"{short}.toml"
     return cand if cand.exists() else None
 
 
