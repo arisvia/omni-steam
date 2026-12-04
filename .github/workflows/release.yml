@@ -148,7 +148,13 @@ jobs:
           # when published; without these the download verification is a no-op.
           cd packages
           for f in *; do
-            sha256sum "$f" | cut -d' ' -f1 > "$f.sha256"
+            # sha256sum exists on Linux/Windows-git-bash; macOS runners ship
+            # shasum instead. Hash-only content matches DownloadVerifier's parser.
+            if command -v sha256sum >/dev/null 2>&1; then
+              sha256sum "$f" | cut -d' ' -f1 > "$f.sha256"
+            else
+              shasum -a 256 "$f" | cut -d' ' -f1 > "$f.sha256"
+            fi
           done
 
       - name: Upload Binary Packages
