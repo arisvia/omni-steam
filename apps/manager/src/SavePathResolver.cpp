@@ -8,6 +8,8 @@
 #include <spdlog/spdlog.h>
 #include <string>
 #include <vector>
+#include <algorithm>
+#include <set>
 
 #include "OmniPlatform/OmniPlatform.h"
 
@@ -46,8 +48,38 @@ std::vector<std::string> GetSteamLibraryFolders(const std::string& steamDir) {
     return libraries;
 }
 
-void ParseRemoteCacheLocations(const std::string& vdfPath, uint32_t appId, const std::string& steamDir,
-                               const std::string& accountId, std::vector<SaveLocation>& locations) {
+// Maps arbitrary account/library names into a single safe path component.
+std::string SanitizeKeyComponent(const std::string& value) {
+    std::string out;
+    out.reserve(value.size());
+    for (char c : value) {
+        const bool safe = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' ||
+                          c == '_' || c == '.';
+        out.push_back(safe ? c : '_');
+    }
+    while (!out.empty() && out.front() == '.')
+        out.front() = '_';
+    return out.empty() ? "unknown" : out;
+}
+
+// Keys must be unique within one LocateSaveDirectories result: on collision
+// append the account id (UFS roots shared by several accounts), then numeric
+// suffixes as a last resort.
+void AssignUniqueKey(SaveLocation& loc, const std::string& baseKey, const std::string& accountId,
+                     std::set<std::string>& usedKeys) {
+    std::string candidate = SanitizeKeyComponent(baseKey);
+    if (usedKeys.count(candidate) && !accountId.empty())
+        candidate = SanitizeKeyComponent(baseKey + "_" + accountId);
+    for (int suffix = 2; usedKeys.count(candidate); ++suffix)
+        candidate = SanitizeKeyComponent(baseKey + "_" + accountId) + "_" + std::to_string(suffix);
+    usedKeys.insert(candidate);
+    loc.key = candidate;
+}
+} // namespace
+
+void SavePathResolver::ParseRemoteCacheLocations(const std::string& vdfPath, uint32_t appId,
+                                                 const std::string& steamDir, const std::string& accountId,
+                                                 std::vector<SaveLocation>& locations) {
     if (!fs::exists(vdfPath))
         return;
     try {
@@ -55,6 +87,9 @@ void ParseRemoteCacheLocations(const std::string& vdfPath, uint32_t appId, const
         std::string line;
         std::string currentFile;
         std::string currentRoot;
+        std::set<std::string> usedKeys;
+        for (const auto& l : locations)
+            usedKeys.insert(l.key);
 
         while (std::getline(file, line)) {
             size_t first = line.find_first_not_of(" \t");
@@ -80,41 +115,65 @@ void ParseRemoteCacheLocations(const std::string& vdfPath, uint32_t appId, const
                 }
             } else if (line.front() == '}' && !currentFile.empty() && !currentRoot.empty()) {
                 std::string resolvedDir;
-                if (currentRoot == "0") {
+                std::string keyBase;
+                const std::string rootLower = OmniPlatform::Encoding::ToLower(currentRoot);
+                if (rootLower == "0" || rootLower == "steamuserdata") {
                     resolvedDir = steamDir + "/userdata/" + accountId + "/" + std::to_string(appId) + "/remote";
+                    keyBase = "ufs_userdata";
                 }
 #if defined(OMNI_PLATFORM_WINDOWS)
-                else if (currentRoot == "WinMyDocuments") {
+                else if (rootLower == "winmydocuments") {
                     const char* prof = std::getenv("USERPROFILE");
                     if (prof)
                         resolvedDir = std::string(prof) + "/Documents";
-                } else if (currentRoot == "WinAppDataLocal") {
+                    keyBase = "ufs_winmydocuments";
+                } else if (rootLower == "winappdatalocal") {
                     const char* local = std::getenv("LOCALAPPDATA");
                     if (local)
                         resolvedDir = local;
-                } else if (currentRoot == "WinAppDataRoaming") {
+                    keyBase = "ufs_winappdatalocal";
+                } else if (rootLower == "winappdataroaming") {
                     const char* app = std::getenv("APPDATA");
                     if (app)
                         resolvedDir = app;
-                } else if (currentRoot == "WinSavedGames") {
+                    keyBase = "ufs_winappdataroaming";
+                } else if (rootLower == "winsavedgames") {
                     const char* prof = std::getenv("USERPROFILE");
                     if (prof)
                         resolvedDir = std::string(prof) + "/Saved Games";
+                    keyBase = "ufs_winsavedgames";
                 }
+#elif defined(OMNI_PLATFORM_MACOS)
+                else if (rootLower == "macappsupport" || rootLower == "machome" || rootLower == "macdocuments") {
+                    const char* home = std::getenv("HOME");
+                    if (home) {
+                        if (rootLower == "macappsupport")
+                            resolvedDir = std::string(home) + "/Library/Application Support";
+                        else if (rootLower == "machome")
+                            resolvedDir = home;
+                        else
+                            resolvedDir = std::string(home) + "/Documents";
+                    }
+                    keyBase = "ufs_" + rootLower;
+                }
+                // Windows UFS roots are deliberately ignored on macOS: the Steam
+                // client there runs native builds, and mapping them onto a Proton
+                // compatdata path would invent directories that never exist.
 #else
-                else if (currentRoot == "WinMyDocuments" || currentRoot == "WinAppDataLocal" ||
-                         currentRoot == "WinAppDataRoaming" || currentRoot == "WinSavedGames") {
+                else if (rootLower == "winmydocuments" || rootLower == "winappdatalocal" ||
+                         rootLower == "winappdataroaming" || rootLower == "winsavedgames") {
                     std::string compatPrefix =
                         steamDir + "/steamapps/compatdata/" + std::to_string(appId) + "/pfx/drive_c/users/steamuser";
-                    if (currentRoot == "WinMyDocuments") {
+                    if (rootLower == "winmydocuments") {
                         resolvedDir = compatPrefix + "/Documents";
-                    } else if (currentRoot == "WinAppDataLocal") {
+                    } else if (rootLower == "winappdatalocal") {
                         resolvedDir = compatPrefix + "/AppData/Local";
-                    } else if (currentRoot == "WinAppDataRoaming") {
+                    } else if (rootLower == "winappdataroaming") {
                         resolvedDir = compatPrefix + "/AppData/Roaming";
-                    } else if (currentRoot == "WinSavedGames") {
+                    } else if (rootLower == "winsavedgames") {
                         resolvedDir = compatPrefix + "/Saved Games";
                     }
+                    keyBase = "ufs_" + rootLower;
                 }
 #endif
                 if (!resolvedDir.empty()) {
@@ -130,7 +189,13 @@ void ParseRemoteCacheLocations(const std::string& vdfPath, uint32_t appId, const
                             }
                         }
                         if (!exists) {
-                            locations.push_back({appId, dirStr, "Steam Auto-Cloud UFS (" + currentRoot + ")", true});
+                            SaveLocation loc;
+                            loc.appId = appId;
+                            loc.path = dirStr;
+                            loc.description = "Steam Auto-Cloud UFS (" + currentRoot + ")";
+                            loc.exists = true;
+                            AssignUniqueKey(loc, keyBase, accountId, usedKeys);
+                            locations.push_back(std::move(loc));
                         }
                     }
                 }
@@ -141,7 +206,6 @@ void ParseRemoteCacheLocations(const std::string& vdfPath, uint32_t appId, const
     } catch (...) {
     }
 }
-} // namespace
 
 std::string SavePathResolver::GetSteamInstallDirectory() {
     return OmniPlatform::Paths::GetSteamInstallPath();
@@ -151,6 +215,16 @@ std::vector<SaveLocation> SavePathResolver::LocateSaveDirectories(uint32_t appId
     std::vector<SaveLocation> locations;
     std::string steamDir = GetSteamInstallDirectory();
     auto libraryFolders = GetSteamLibraryFolders(steamDir);
+
+    // Assigns a collision-free key and appends; re-seeds from the current list
+    // so keys stay unique even across ParseRemoteCacheLocations appends.
+    auto addLocation = [&](SaveLocation loc, const std::string& baseKey, const std::string& accountId) {
+        std::set<std::string> usedKeys;
+        for (const auto& l : locations)
+            usedKeys.insert(l.key);
+        AssignUniqueKey(loc, baseKey, accountId, usedKeys);
+        locations.push_back(std::move(loc));
+    };
 
     // 1. Steam UserData Remote saves: <Steam>/userdata/<account_id>/<appid>
     std::string userDataPath = steamDir + "/userdata";
@@ -163,7 +237,8 @@ std::vector<SaveLocation> SavePathResolver::LocateSaveDirectories(uint32_t appId
                 loc.path = appSavePath;
                 loc.description = "Steam UserData (" + accountEntry.path().filename().string() + ")";
                 loc.exists = fs::exists(appSavePath);
-                locations.push_back(loc);
+                addLocation(loc, "userdata_" + accountEntry.path().filename().string(),
+                            accountEntry.path().filename().string());
             }
         }
     }
@@ -187,23 +262,48 @@ std::vector<SaveLocation> SavePathResolver::LocateSaveDirectories(uint32_t appId
     if (localAppData) {
         std::string localSavePath = std::string(localAppData) + "/" + std::to_string(appId);
         if (fs::exists(localSavePath)) {
-            locations.push_back({appId, localSavePath, "Windows LocalAppData/" + std::to_string(appId), true});
+            addLocation({appId, localSavePath, "Windows LocalAppData/" + std::to_string(appId), true, ""},
+                        "native_local", "");
         }
     }
     if (appData) {
         std::string roamingSavePath = std::string(appData) + "/" + std::to_string(appId);
         if (fs::exists(roamingSavePath)) {
-            locations.push_back({appId, roamingSavePath, "Windows AppData/Roaming/" + std::to_string(appId), true});
+            addLocation({appId, roamingSavePath, "Windows AppData/Roaming/" + std::to_string(appId), true, ""},
+                        "native_roaming", "");
         }
     }
     if (userProfile) {
         std::string savedGamesPath = std::string(userProfile) + "/Saved Games/" + std::to_string(appId);
         if (fs::exists(savedGamesPath)) {
-            locations.push_back({appId, savedGamesPath, "Windows Saved Games/" + std::to_string(appId), true});
+            addLocation({appId, savedGamesPath, "Windows Saved Games/" + std::to_string(appId), true, ""},
+                        "native_savedgames", "");
         }
         std::string docSavePath = std::string(userProfile) + "/Documents/My Games/" + std::to_string(appId);
         if (fs::exists(docSavePath)) {
-            locations.push_back({appId, docSavePath, "Windows Documents/My Games/" + std::to_string(appId), true});
+            addLocation({appId, docSavePath, "Windows Documents/My Games/" + std::to_string(appId), true, ""},
+                        "native_mygames", "");
+        }
+    }
+#elif defined(OMNI_PLATFORM_MACOS)
+    // 2. macOS native saves: probe common per-app roots under $HOME. UFS roots
+    // (MacAppSupport/MacHome/MacDocuments) are resolved via remotecache.vdf above.
+    const char* macHome = std::getenv("HOME");
+    if (macHome) {
+        const std::string homeStr(macHome);
+        const std::vector<std::pair<std::string, std::string>> macRoots = {
+            {homeStr + "/Library/Application Support/" + std::to_string(appId), "mac_appsupport"},
+            {homeStr + "/Documents/" + std::to_string(appId), "mac_documents"},
+            {homeStr + "/" + std::to_string(appId), "mac_home"}};
+        for (const auto& [macPath, macKey] : macRoots) {
+            if (fs::exists(macPath)) {
+                SaveLocation loc;
+                loc.appId = appId;
+                loc.path = macPath;
+                loc.description = "macOS native (" + macKey + ")";
+                loc.exists = true;
+                addLocation(std::move(loc), macKey, "");
+            }
         }
     }
 #else
@@ -228,7 +328,10 @@ std::vector<SaveLocation> SavePathResolver::LocateSaveDirectories(uint32_t appId
                     loc.path = fullSub;
                     loc.description = desc;
                     loc.exists = true;
-                    locations.push_back(loc);
+                    const std::string subKey =
+                        SanitizeKeyComponent(OmniPlatform::Encoding::ToLower(sub.substr(1)));
+                    addLocation(std::move(loc),
+                                "proton_" + fs::path(libRoot).filename().string() + "_" + subKey, "");
                 }
             }
         }

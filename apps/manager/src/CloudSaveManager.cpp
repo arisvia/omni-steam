@@ -167,6 +167,31 @@ private:
 static std::mutex g_statusMutex;
 static std::atomic<uint64_t> g_statusTempSeq{0};
 
+// Test-only override for save-location discovery (see header). Empty function
+// restores the production SavePathResolver::LocateSaveDirectories behaviour.
+static std::function<std::vector<SaveLocation>(uint32_t)> g_locationProviderForTests;
+
+void CloudSaveManager::SetLocationProviderForTests(std::function<std::vector<SaveLocation>(uint32_t)> provider) {
+    g_locationProviderForTests = std::move(provider);
+}
+
+static std::vector<SaveLocation> ResolveSaveLocations(uint32_t appId) {
+    if (g_locationProviderForTests)
+        return g_locationProviderForTests(appId);
+    return SavePathResolver::LocateSaveDirectories(appId);
+}
+
+std::vector<std::string> PruneTimestamps(const std::vector<std::string>& timestamps, size_t keep) {
+    // Deduplicate, then order newest-first: the fixed-width YYYYMMDD_HHMMSS
+    // format makes descending lexicographic order chronological order.
+    const std::set<std::string> unique(timestamps.begin(), timestamps.end());
+    const std::vector<std::string> newestFirst(unique.rbegin(), unique.rend());
+    std::vector<std::string> doomed;
+    for (size_t i = keep; i < newestFirst.size(); ++i)
+        doomed.push_back(newestFirst[i]);
+    return doomed;
+}
+
 static std::string GetStatusFilePath() {
     return (fs::path(OmniPlatform::Paths::GetConfigDirectory()) / "cloud_status.json").generic_string();
 }
@@ -314,9 +339,25 @@ std::string CloudSaveManager::GetLocalBackupDirectory(uint32_t appId) {
     return (fs::path(OmniPlatform::Paths::GetConfigDirectory()) / "backups" / std::to_string(appId)).generic_string();
 }
 
+// Backup namespace component for a save location. Falls back to a sanitized
+// description for injected/legacy locations that carry no key.
+std::string BackupLocationKey(const SaveLocation& loc) {
+    if (!loc.key.empty())
+        return loc.key;
+    std::string out;
+    for (char c : loc.description) {
+        const bool safe = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' ||
+                          c == '_' || c == '.';
+        out.push_back(safe ? c : '_');
+    }
+    while (!out.empty() && out.front() == '.')
+        out.front() = '_';
+    return out.empty() ? "location" : out;
+}
+
 namespace {
 bool BackupAppSavesLocalUnlocked(uint32_t appId) {
-    auto locations = SavePathResolver::LocateSaveDirectories(appId);
+    auto locations = ResolveSaveLocations(appId);
     if (locations.empty()) {
         spdlog::warn("CloudSaveManager: No save directories found for app {}", appId);
         CloudSaveManager::RecordSyncStatus(
@@ -341,7 +382,9 @@ bool BackupAppSavesLocalUnlocked(uint32_t appId) {
             auto files = SavePathResolver::ScanSaveFiles(loc.path);
             for (const auto& f : files) {
                 std::string relativePath = fs::relative(f, loc.path).generic_string();
-                fs::path targetPath = fs::path(snapshotDir) / relativePath;
+                // <appid>/<timestamp>/<locationKey>/<relativePath> keeps saves
+                // from different locations with identical relative paths apart.
+                fs::path targetPath = fs::path(snapshotDir) / BackupLocationKey(loc) / relativePath;
                 fs::create_directories(targetPath.parent_path());
 
                 std::error_code ec;
@@ -409,7 +452,7 @@ bool CloudSaveManager::BackupAppSaves(uint32_t appId, const WebDavConfig& webdav
     // Also save a local snapshot first as offline safeguard (caller already holds AppLockGuard)
     BackupAppSavesLocalUnlocked(appId);
 
-    auto locations = SavePathResolver::LocateSaveDirectories(appId);
+    auto locations = ResolveSaveLocations(appId);
     if (locations.empty()) {
         spdlog::warn("CloudSaveManager: No save directories found for app {}", appId);
         RecordSyncStatus({appId, "backup", "failed", GetCurrentTimestamp(), 0, 0, "No save directories found"});
@@ -440,9 +483,10 @@ bool CloudSaveManager::BackupAppSaves(uint32_t appId, const WebDavConfig& webdav
 
             std::vector<uint8_t> buffer((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
             std::string relativePath = fs::relative(f, loc.path).generic_string();
-            std::string remoteTarget = appRemoteDir + "/" + timestamp + "/" + relativePath;
+            const std::string locationKey = BackupLocationKey(loc);
+            std::string remoteTarget = appRemoteDir + "/" + timestamp + "/" + locationKey + "/" + relativePath;
 
-            EnsureRemoteDirs(webdav, appRemoteDir, timestamp + "/" + relativePath, attemptedDirs);
+            EnsureRemoteDirs(webdav, appRemoteDir, timestamp + "/" + locationKey + "/" + relativePath, attemptedDirs);
 
             auto res = WebDavClient::UploadFile(webdav, remoteTarget, buffer);
             if (res.isSuccess()) {
@@ -461,6 +505,24 @@ bool CloudSaveManager::BackupAppSaves(uint32_t appId, const WebDavConfig& webdav
     bool ok = uploadedFiles > 0;
     RecordSyncStatus({appId, "backup", ok ? "success" : "failed", timestamp, uploadedFiles, totalBytes,
                       ok ? "Backup completed" : "Upload failed"});
+    if (ok) {
+        // Remote retention: after a successful upload, recursively delete every
+        // timestamp collection outside the newest 5 (DELETE on a WebDAV
+        // collection is recursive on both platform implementations). Failures
+        // only warn - pruning must never invalidate a successful backup.
+        auto backups = ListRemoteBackups(appId, webdav);
+        std::vector<std::string> timestamps;
+        timestamps.reserve(backups.size());
+        for (const auto& b : backups)
+            timestamps.push_back(b.timestamp);
+        for (const auto& oldTs : PruneTimestamps(timestamps, 5)) {
+            auto del = WebDavClient::Delete(webdav, appRemoteDir + "/" + oldTs);
+            if (!del.isSuccess()) {
+                spdlog::warn("CloudSaveManager: Remote prune of {} failed ({}), keeping it", oldTs,
+                             del.error.empty() ? std::to_string(del.statusCode) : del.error);
+            }
+        }
+    }
     return ok;
 }
 
@@ -525,52 +587,177 @@ bool CloudSaveManager::RestoreAppSaves(uint32_t appId, const WebDavConfig& webda
         return false;
     }
 
-    if (webdav.serverUrl.empty()) {
-        spdlog::warn("CloudSaveManager: WebDAV server URL is empty");
-        RecordSyncStatus({appId, "restore", "failed", GetCurrentTimestamp(), 0, 0, "WebDAV server URL is empty"});
-        return false;
-    }
+    // Empty WebDAV URL restores from the local snapshot repository instead.
+    const bool useLocal = webdav.serverUrl.empty();
 
-    std::string localDir = targetLocalDir;
-    if (localDir.empty()) {
-        auto locations = SavePathResolver::LocateSaveDirectories(appId);
-        if (!locations.empty()) {
-            localDir = locations.front().path;
+    // Routing destinations. With an explicit targetLocalDir every file goes
+    // there (legacy semantics); otherwise each backup locationKey is matched
+    // against the discovered save locations, and legacy flat backups fall back
+    // to a single directory, preferring one that actually exists.
+    std::vector<SaveLocation> locations;
+    std::string fallbackDir = targetLocalDir;
+    if (targetLocalDir.empty()) {
+        locations = ResolveSaveLocations(appId);
+        for (const auto& loc : locations) {
+            if (loc.exists) {
+                fallbackDir = loc.path;
+                break;
+            }
         }
+        if (fallbackDir.empty() && !locations.empty())
+            fallbackDir = locations.front().path;
     }
 
-    if (localDir.empty()) {
+    if (fallbackDir.empty()) {
         spdlog::warn("CloudSaveManager: Could not resolve local save destination for app {}", appId);
         RecordSyncStatus({appId, "restore", "failed", GetCurrentTimestamp(), 0, 0, "Could not resolve save path"});
         return false;
     }
 
     RecordSyncStatus({appId, "restore", "in_progress", GetCurrentTimestamp(), 0, 0, "Restoring..."});
-    spdlog::info("CloudSaveManager: Restoring saves for app {} from WebDAV into {}", appId, localDir);
+    spdlog::info("CloudSaveManager: Restoring saves for app {} from {} into {}", appId,
+                 useLocal ? "local snapshots" : "WebDAV", fallbackDir);
     try {
-        fs::create_directories(localDir);
-        auto backups = ListRemoteBackups(appId, webdav);
-        if (backups.empty()) {
-            spdlog::warn("CloudSaveManager: No remote backups found on WebDAV for app {}", appId);
-            RecordSyncStatus({appId, "restore", "failed", GetCurrentTimestamp(), 0, 0, "No remote backups found"});
-            return false;
-        }
+        fs::create_directories(fallbackDir);
 
-        const auto& latest = backups.front();
-        std::string remoteAppDir = webdav.remoteRootPath + "/" + std::to_string(appId) + "/" + latest.timestamp;
+        // Locate the latest backup and list its top-level entries.
+        std::string latestTimestamp;
+        std::string remoteAppDir;
+        fs::path localLatestDir;
+        std::vector<std::pair<std::string, bool>> entries; // (child name, isCollection)
+        if (useLocal) {
+            const fs::path baseBackupDir = fs::path(GetLocalBackupDirectory(appId));
+            static const std::regex localTsRegex(R"(\d{8}_\d{6})");
+            std::vector<std::string> timestamps;
+            if (fs::exists(baseBackupDir)) {
+                for (const auto& entry : fs::directory_iterator(baseBackupDir)) {
+                    const std::string name = entry.path().filename().generic_string();
+                    if (entry.is_directory() && std::regex_match(name, localTsRegex))
+                        timestamps.push_back(name);
+                }
+            }
+            if (timestamps.empty()) {
+                spdlog::warn("CloudSaveManager: No local snapshots found for app {}", appId);
+                RecordSyncStatus({appId, "restore", "failed", GetCurrentTimestamp(), 0, 0, "No local backups found"});
+                return false;
+            }
+            std::sort(timestamps.begin(), timestamps.end(), std::greater<std::string>());
+            latestTimestamp = timestamps.front();
+            localLatestDir = baseBackupDir / latestTimestamp;
+            for (const auto& entry : fs::directory_iterator(localLatestDir))
+                entries.emplace_back(entry.path().filename().generic_string(), entry.is_directory());
+        } else {
+            auto backups = ListRemoteBackups(appId, webdav);
+            if (backups.empty()) {
+                spdlog::warn("CloudSaveManager: No remote backups found on WebDAV for app {}", appId);
+                RecordSyncStatus({appId, "restore", "failed", GetCurrentTimestamp(), 0, 0, "No remote backups found"});
+                return false;
+            }
+            latestTimestamp = backups.front().timestamp;
+            remoteAppDir = webdav.remoteRootPath + "/" + std::to_string(appId) + "/" + latestTimestamp;
+            auto listing = WebDavClient::PropFind(webdav, remoteAppDir);
+            if (listing.isSuccess()) {
+                for (const auto& href : ParsePropFindHrefs(listing.body)) {
+                    // Reuse the hardened resolver purely to extract a safe,
+                    // decoded child name from the untrusted href.
+                    const auto child = CloudSavePath::ResolveRestorePath(fallbackDir, href, remoteAppDir);
+                    if (!child)
+                        continue; // self-href or unsafe path
+                    const std::string name = fs::relative(*child, fs::path(fallbackDir)).generic_string();
+                    if (name.empty() || name.find('/') != std::string::npos)
+                        continue;
+                    entries.emplace_back(name, !href.empty() && href.back() == '/');
+                }
+            } else {
+                spdlog::warn("CloudSaveManager: PROPFIND failed for {} (HTTP {})", remoteAppDir, listing.statusCode);
+            }
+        }
 
         size_t restoredFiles = 0;
         size_t totalBytes = 0;
-        RestoreDirectoryTree(
-            remoteAppDir, localDir,
-            [&webdav](const std::string& remoteDir) { return WebDavClient::PropFind(webdav, remoteDir); },
-            [&webdav](const std::string& remotePath) { return WebDavClient::DownloadFile(webdav, remotePath); },
-            restoredFiles, totalBytes);
+        auto propFindFn = [&webdav](const std::string& remoteDir) { return WebDavClient::PropFind(webdav, remoteDir); };
+        auto downloadFn = [&webdav](const std::string& remotePath) {
+            return WebDavClient::DownloadFile(webdav, remotePath);
+        };
+        // Restores one whole subtree (or the entire snapshot when childName is
+        // empty) into destDir, from either repository.
+        auto restoreTree = [&](const std::string& childName, const std::string& destDir) {
+            fs::create_directories(destDir);
+            if (useLocal) {
+                const fs::path src = childName.empty() ? localLatestDir : localLatestDir / childName;
+                for (const auto& entry : fs::recursive_directory_iterator(src)) {
+                    if (!entry.is_regular_file())
+                        continue;
+                    const fs::path target = fs::path(destDir) / fs::relative(entry.path(), src);
+                    fs::create_directories(target.parent_path());
+                    std::error_code ec;
+                    fs::copy_file(entry.path(), target, fs::copy_options::overwrite_existing, ec);
+                    if (!ec) {
+                        ++restoredFiles;
+                        totalBytes += fs::file_size(target, ec);
+                    } else {
+                        spdlog::warn("CloudSaveManager: Local restore copy failed for {}", target.generic_string());
+                    }
+                }
+            } else {
+                const std::string remoteDir =
+                    childName.empty() ? remoteAppDir : remoteAppDir + "/" + EncodeRemotePath(childName);
+                RestoreDirectoryTree(remoteDir, destDir, propFindFn, downloadFn, restoredFiles, totalBytes);
+            }
+        };
 
-        spdlog::info("CloudSaveManager: Restored {} file(s) from backup {} into {}", restoredFiles, latest.timestamp,
-                     localDir);
+        if (!targetLocalDir.empty()) {
+            // Explicit destination keeps legacy semantics: everything, key
+            // subdirectories included, lands under the chosen directory.
+            restoreTree("", targetLocalDir);
+        } else {
+            size_t matchedKeys = 0;
+            bool hasDirectFiles = false;
+            auto findLocationByKey = [&locations](const std::string& name) -> const SaveLocation* {
+                for (const auto& loc : locations) {
+                    if (BackupLocationKey(loc) == name)
+                        return &loc;
+                }
+                return nullptr;
+            };
+            for (const auto& [name, isCollection] : entries) {
+                if (!isCollection)
+                    hasDirectFiles = true;
+                else if (findLocationByKey(name))
+                    ++matchedKeys;
+            }
+            if (matchedKeys > 0) {
+                // Namespaced backup: route each known key back to its own
+                // location; unknown keys are skipped, never guessed.
+                for (const auto& [name, isCollection] : entries) {
+                    if (!isCollection) {
+                        spdlog::warn("CloudSaveManager: Unexpected top-level file {} in namespaced backup, skipping",
+                                     name);
+                        continue;
+                    }
+                    const SaveLocation* loc = findLocationByKey(name);
+                    if (!loc) {
+                        spdlog::warn("CloudSaveManager: No save location matches backup key '{}', skipping", name);
+                        continue;
+                    }
+                    restoreTree(name, loc->path);
+                }
+            } else if (hasDirectFiles) {
+                // Legacy flat backup (files directly under the timestamp dir):
+                // restore everything into the fallback directory.
+                restoreTree("", fallbackDir);
+            } else {
+                for (const auto& [name, isCollection] : entries) {
+                    if (isCollection)
+                        spdlog::warn("CloudSaveManager: No save location matches backup key '{}', skipping", name);
+                }
+            }
+        }
+
+        spdlog::info("CloudSaveManager: Restored {} file(s) from backup {} into {}", restoredFiles, latestTimestamp,
+                     fallbackDir);
         bool ok = restoredFiles > 0;
-        RecordSyncStatus({appId, "restore", ok ? "success" : "failed", latest.timestamp, restoredFiles, totalBytes,
+        RecordSyncStatus({appId, "restore", ok ? "success" : "failed", latestTimestamp, restoredFiles, totalBytes,
                           ok ? "Restore completed" : "Restore failed"});
         return ok;
     } catch (const std::exception& e) {

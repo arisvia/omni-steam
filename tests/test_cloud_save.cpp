@@ -32,15 +32,145 @@ void RestoreDirectoryTree(const std::string& remoteAppDir, const std::string& lo
 void TestSavePathResolver() {
     std::string steamDir = Manager::SavePathResolver::GetSteamInstallDirectory();
     std::cout << "[INFO] Detected Steam Directory: " << steamDir << "\n";
-    // Function executes without crash across platforms
+    // Function executes without crash across platforms; every discovered
+    // location must carry a non-empty key, unique within the result.
     auto locs = Manager::SavePathResolver::LocateSaveDirectories(1361510);
+    std::vector<std::string> seenKeys;
+    for (const auto& loc : locs) {
+        OMNI_CHECK(!loc.key.empty());
+        OMNI_CHECK(std::find(seenKeys.begin(), seenKeys.end(), loc.key) == seenKeys.end());
+        seenKeys.push_back(loc.key);
+    }
+
+    // Drive the VDF seam directly with a fake userdata tree so resolution is
+    // asserted, not just "does not crash" (LocateSaveDirectories itself reads
+    // the real Steam install and cannot be pointed at a fixture).
+    ScopedTempDir fakeSteam("test_omnisteam_resolver");
+    const std::string fakeSteamDir = fakeSteam.path().generic_string();
+    const uint32_t appId = 999999;
+    const std::string accountId = "123456";
+    const std::string appUserData = fakeSteamDir + "/userdata/" + accountId + "/" + std::to_string(appId);
+    fs::create_directories(appUserData + "/remote");
+    const std::string vdfPath = appUserData + "/remotecache.vdf";
+    {
+        std::ofstream out(vdfPath);
+        out << "\"" << appId << "\"\n"
+            << "{\n"
+            << "\t\"savegame.sav\"\n"
+            << "\t{\n"
+            << "\t\t\"root\"\t\t\"0\"\n"
+            << "\t\t\"size\"\t\t\"2048\"\n"
+            << "\t}\n"
+#if defined(OMNI_PLATFORM_WINDOWS)
+            << "\t\"GameDir/save.dat\"\n"
+            << "\t{\n"
+            << "\t\t\"root\"\t\t\"WinAppDataLocal\"\n"
+            << "\t}\n"
+#elif defined(OMNI_PLATFORM_MACOS)
+            << "\t\"GameDir/save.dat\"\n"
+            << "\t{\n"
+            << "\t\t\"root\"\t\t\"MacAppSupport\"\n"
+            << "\t}\n"
+            << "\t\"docsave.dat\"\n"
+            << "\t{\n"
+            << "\t\t\"root\"\t\t\"MacDocuments\"\n"
+            << "\t}\n"
+#else
+            << "\t\"GameDir/save.dat\"\n"
+            << "\t{\n"
+            << "\t\t\"root\"\t\t\"WinAppDataLocal\"\n"
+            << "\t}\n"
+#endif
+            << "}\n";
+    }
+
+    std::vector<Manager::SaveLocation> parsed;
+#if defined(OMNI_PLATFORM_WINDOWS)
+    const fs::path fakeLocalAppData = fakeSteam.path() / "appdata_local";
+    fs::create_directories(fakeLocalAppData / "GameDir");
+    ScopedEnv localEnv("LOCALAPPDATA", fakeLocalAppData.generic_string());
+    Manager::SavePathResolver::ParseRemoteCacheLocations(vdfPath, appId, fakeSteamDir, accountId, parsed);
+    OMNI_CHECK(parsed.size() == 2);
+    bool sawUserdata = false;
+    bool sawUfsLocal = false;
+    for (const auto& loc : parsed) {
+        if (loc.key == "ufs_userdata") {
+            sawUserdata = true;
+            OMNI_CHECK(loc.path == appUserData + "/remote");
+            OMNI_CHECK(loc.exists);
+        } else if (loc.key == "ufs_winappdatalocal") {
+            sawUfsLocal = true;
+            OMNI_CHECK(loc.path == (fakeLocalAppData / "GameDir").generic_string());
+        }
+    }
+    OMNI_CHECK(sawUserdata);
+    OMNI_CHECK(sawUfsLocal);
+#elif defined(OMNI_PLATFORM_MACOS)
+    const fs::path fakeHome = fakeSteam.path() / "home";
+    fs::create_directories(fakeHome / "Library" / "Application Support" / "GameDir");
+    fs::create_directories(fakeHome / "Documents");
+    ScopedEnv homeEnv("HOME", fakeHome.generic_string());
+    Manager::SavePathResolver::ParseRemoteCacheLocations(vdfPath, appId, fakeSteamDir, accountId, parsed);
+    OMNI_CHECK(parsed.size() == 3);
+    bool sawMacAppSupport = false;
+    bool sawMacDocuments = false;
+    for (const auto& loc : parsed) {
+        if (loc.key == "ufs_macappsupport") {
+            sawMacAppSupport = true;
+            OMNI_CHECK(loc.path == (fakeHome / "Library" / "Application Support" / "GameDir").generic_string());
+        } else if (loc.key == "ufs_macdocuments") {
+            sawMacDocuments = true;
+            OMNI_CHECK(loc.path == (fakeHome / "Documents").generic_string());
+        }
+    }
+    OMNI_CHECK(sawMacAppSupport);
+    OMNI_CHECK(sawMacDocuments);
+#else
+    const fs::path compatGameDir = fakeSteam.path() / "steamapps" / "compatdata" / std::to_string(appId) / "pfx" /
+                                   "drive_c" / "users" / "steamuser" / "AppData" / "Local" / "GameDir";
+    fs::create_directories(compatGameDir);
+    Manager::SavePathResolver::ParseRemoteCacheLocations(vdfPath, appId, fakeSteamDir, accountId, parsed);
+    OMNI_CHECK(parsed.size() == 2);
+    bool sawProtonUfs = false;
+    for (const auto& loc : parsed) {
+        if (loc.key == "ufs_winappdatalocal") {
+            sawProtonUfs = true;
+            OMNI_CHECK(loc.path == compatGameDir.generic_string());
+        }
+    }
+    OMNI_CHECK(sawProtonUfs);
+#endif
+
+    // Same UFS root discovered under a second account must not collide: the
+    // key gains the account suffix instead of overwriting the first entry.
+    const std::string secondAccount = "654321";
+    const std::string secondUserData = fakeSteamDir + "/userdata/" + secondAccount + "/" + std::to_string(appId);
+    fs::create_directories(secondUserData + "/remote");
+    const std::string secondVdf = secondUserData + "/remotecache.vdf";
+    {
+        std::ofstream out(secondVdf);
+        out << "\"" << appId << "\"\n{\n\t\"savegame.sav\"\n\t{\n\t\t\"root\"\t\t\"0\"\n\t}\n}\n";
+    }
+    const size_t beforeSecond = parsed.size();
+    Manager::SavePathResolver::ParseRemoteCacheLocations(secondVdf, appId, fakeSteamDir, secondAccount, parsed);
+    OMNI_CHECK(parsed.size() == beforeSecond + 1);
+    OMNI_CHECK(parsed.back().key == "ufs_userdata_" + secondAccount);
+    OMNI_CHECK(parsed.back().path == secondUserData + "/remote");
+    std::vector<std::string> parsedKeys;
+    for (const auto& loc : parsed) {
+        OMNI_CHECK(std::find(parsedKeys.begin(), parsedKeys.end(), loc.key) == parsedKeys.end());
+        parsedKeys.push_back(loc.key);
+    }
+
     std::cout << "[PASS] TestSavePathResolver (Found " << locs.size() << " potential save paths)\n";
 }
 
 void TestRemoteCacheUfsResolution() {
-    // Create dummy remotecache.vdf structure
+    // Drive the public VDF seam directly: root 0 must resolve to the account's
+    // userdata remote dir, with a stable non-empty key.
     ScopedTempDir tempRoot("test_omnisteam_cloud");
-    std::string appUserData = tempRoot.path().generic_string() + "/userdata/123456/999999";
+    const std::string steamDir = tempRoot.path().generic_string();
+    std::string appUserData = steamDir + "/userdata/123456/999999";
     std::string remoteDir = appUserData + "/remote";
     fs::create_directories(remoteDir);
 
@@ -56,8 +186,37 @@ void TestRemoteCacheUfsResolution() {
         << "}\n";
     out.close();
 
-    OMNI_CHECK(fs::exists(vdfPath));
-    OMNI_CHECK(fs::exists(remoteDir));
+    std::vector<Manager::SaveLocation> locations;
+    Manager::SavePathResolver::ParseRemoteCacheLocations(vdfPath, 999999, steamDir, "123456", locations);
+    OMNI_CHECK(locations.size() == 1);
+    OMNI_CHECK(locations[0].path == remoteDir);
+    OMNI_CHECK(locations[0].exists);
+    OMNI_CHECK(!locations[0].key.empty());
+
+    // A second account sharing the same UFS root must get a distinct key.
+    std::string appUserData2 = steamDir + "/userdata/777777/999999";
+    fs::create_directories(appUserData2 + "/remote");
+    std::ofstream out2(appUserData2 + "/remotecache.vdf");
+    out2 << "\"999999\"\n{\n\t\"savegame.sav\"\n\t{\n\t\t\"root\"\t\t\"0\"\n\t}\n}\n";
+    out2.close();
+    Manager::SavePathResolver::ParseRemoteCacheLocations(appUserData2 + "/remotecache.vdf", 999999, steamDir,
+                                                         "777777", locations);
+    OMNI_CHECK(locations.size() == 2);
+    OMNI_CHECK(locations[0].key != locations[1].key);
+
+#if defined(OMNI_PLATFORM_MACOS)
+    // macOS UFS roots resolve under $HOME, never a Proton compatdata path.
+    ScopedEnv homeEnv("HOME", steamDir);
+    fs::create_directories(steamDir + "/Library/Application Support");
+    std::ofstream out3(appUserData + "/remotecache_mac.vdf");
+    out3 << "\"999999\"\n{\n\t\"game.sav\"\n\t{\n\t\t\"root\"\t\t\"MacAppSupport\"\n\t}\n}\n";
+    out3.close();
+    std::vector<Manager::SaveLocation> macLocs;
+    Manager::SavePathResolver::ParseRemoteCacheLocations(appUserData + "/remotecache_mac.vdf", 999999, steamDir,
+                                                         "123456", macLocs);
+    OMNI_CHECK(macLocs.size() == 1);
+    OMNI_CHECK(macLocs[0].path == steamDir + "/Library/Application Support");
+#endif
 
     std::cout << "[PASS] TestRemoteCacheUfsResolution\n";
 }
@@ -482,6 +641,174 @@ void TestBackupAppSavesLocalSafeguard() {
     std::cout << "[PASS] TestBackupAppSavesLocalSafeguard\n";
 }
 
+void TestMultiLocationBackupRestoreRoundTrip() {
+    ScopedTempDir sandbox("test_omnisteam_multiloc");
+    ScopedEnv configEnv("OMNISTEAM_CONFIG_DIR", sandbox.path().generic_string());
+    ScopedEnv cacheEnv("OMNISTEAM_CACHE_DIR", sandbox.path().generic_string());
+
+    const uint32_t appId = 992345;
+    // Two fake locations holding files with the SAME relative path but
+    // different contents: namespacing must keep them apart end to end.
+    const fs::path locA = sandbox.path() / "locA";
+    const fs::path locB = sandbox.path() / "locB";
+    fs::create_directories(locA / "sub");
+    fs::create_directories(locB / "sub");
+    {
+        std::ofstream out(locA / "sub" / "slot1.sav", std::ios::binary);
+        out << "CONTENT_FROM_A";
+        std::ofstream out2(locB / "sub" / "slot1.sav", std::ios::binary);
+        out2 << "CONTENT_FROM_B";
+        std::ofstream out3(locA / "root.sav", std::ios::binary);
+        out3 << "ROOT_FROM_A";
+    }
+    std::vector<Manager::SaveLocation> fakeLocations = {
+        {appId, locA.generic_string(), "Fake A", true, "loc_a"},
+        {appId, locB.generic_string(), "Fake B", true, "loc_b"}};
+    Manager::CloudSaveManager::SetLocationProviderForTests(
+        [fakeLocations](uint32_t) { return fakeLocations; });
+
+    const fs::path backupRoot = fs::path(Manager::CloudSaveManager::GetLocalBackupDirectory(appId));
+    fs::remove_all(backupRoot);
+
+    OMNI_CHECK(Manager::CloudSaveManager::BackupAppSavesLocal(appId));
+
+    // Both files must exist inside their own key subdirectory of the snapshot.
+    std::vector<fs::path> snapshots;
+    for (const auto& entry : fs::directory_iterator(backupRoot)) {
+        if (entry.is_directory())
+            snapshots.push_back(entry.path());
+    }
+    OMNI_CHECK(snapshots.size() == 1);
+    const fs::path snapshot = snapshots.front();
+    OMNI_CHECK(ReadTestFile(snapshot / "loc_a" / "sub" / "slot1.sav") == "CONTENT_FROM_A");
+    OMNI_CHECK(ReadTestFile(snapshot / "loc_b" / "sub" / "slot1.sav") == "CONTENT_FROM_B");
+    OMNI_CHECK(ReadTestFile(snapshot / "loc_a" / "root.sav") == "ROOT_FROM_A");
+    OMNI_CHECK(!fs::exists(snapshot / "sub" / "slot1.sav")); // no flattened legacy copy
+
+    // Corrupt the live saves, then restore with no target dir: each key must
+    // route back to its own location without cross-contamination.
+    {
+        std::ofstream out(locA / "sub" / "slot1.sav", std::ios::trunc);
+        out << "CLOBBERED";
+        std::ofstream out2(locB / "sub" / "slot1.sav", std::ios::trunc);
+        out2 << "CLOBBERED";
+    }
+    fs::remove(locA / "root.sav");
+    Manager::WebDavConfig emptyCfg; // empty URL -> local snapshot restore
+    OMNI_CHECK(Manager::CloudSaveManager::RestoreAppSaves(appId, emptyCfg));
+    OMNI_CHECK(ReadTestFile(locA / "sub" / "slot1.sav") == "CONTENT_FROM_A");
+    OMNI_CHECK(ReadTestFile(locB / "sub" / "slot1.sav") == "CONTENT_FROM_B");
+    OMNI_CHECK(ReadTestFile(locA / "root.sav") == "ROOT_FROM_A");
+    OMNI_CHECK(!fs::exists(locB / "root.sav"));
+    OMNI_CHECK(!fs::exists(locA / "loc_a"));
+    OMNI_CHECK(!fs::exists(locB / "loc_b"));
+
+    // Unknown keys are skipped, never guessed: drop one location from the
+    // provider and restore into fresh dirs - only the known key comes back.
+    fs::remove_all(locA);
+    fs::remove_all(locB);
+    Manager::CloudSaveManager::SetLocationProviderForTests(
+        [fakeLocations](uint32_t) { return std::vector<Manager::SaveLocation>{fakeLocations[1]}; });
+    OMNI_CHECK(Manager::CloudSaveManager::RestoreAppSaves(appId, emptyCfg));
+    OMNI_CHECK(ReadTestFile(locB / "sub" / "slot1.sav") == "CONTENT_FROM_B");
+    OMNI_CHECK(!fs::exists(locA / "sub" / "slot1.sav"));
+    OMNI_CHECK(!fs::exists(locA / "root.sav"));
+
+    // Explicit targetLocalDir keeps legacy semantics: the whole snapshot tree,
+    // key subdirectories included, lands under the chosen directory.
+    const fs::path explicitTarget = sandbox.path() / "explicit";
+    OMNI_CHECK(Manager::CloudSaveManager::RestoreAppSaves(appId, emptyCfg, explicitTarget.generic_string()));
+    OMNI_CHECK(ReadTestFile(explicitTarget / "loc_a" / "sub" / "slot1.sav") == "CONTENT_FROM_A");
+    OMNI_CHECK(ReadTestFile(explicitTarget / "loc_b" / "sub" / "slot1.sav") == "CONTENT_FROM_B");
+
+    fs::remove_all(backupRoot);
+    Manager::CloudSaveManager::SetLocationProviderForTests({});
+    std::cout << "[PASS] TestMultiLocationBackupRestoreRoundTrip\n";
+}
+
+void TestLegacyFlatBackupRestore() {
+    ScopedTempDir sandbox("test_omnisteam_flatrestore");
+    ScopedEnv configEnv("OMNISTEAM_CONFIG_DIR", sandbox.path().generic_string());
+    ScopedEnv cacheEnv("OMNISTEAM_CACHE_DIR", sandbox.path().generic_string());
+
+    const uint32_t appId = 993456;
+    const fs::path backupRoot = fs::path(Manager::CloudSaveManager::GetLocalBackupDirectory(appId));
+    fs::remove_all(backupRoot);
+
+    // Hand-craft an OLD flat snapshot: files directly under the timestamp dir,
+    // no locationKey layer at all. Two timestamps exercise latest-selection.
+    fs::create_directories(backupRoot / "20250101_000000");
+    {
+        std::ofstream out(backupRoot / "20250101_000000" / "old.sav");
+        out << "OLD";
+    }
+    fs::create_directories(backupRoot / "20250102_000000" / "nested");
+    {
+        std::ofstream out(backupRoot / "20250102_000000" / "flat.sav");
+        out << "FLAT_LATEST";
+        std::ofstream out2(backupRoot / "20250102_000000" / "nested" / "deep.sav");
+        out2 << "DEEP_LATEST";
+    }
+
+    // First location does not exist; restore must prefer the existing one.
+    const fs::path missingDir = sandbox.path() / "missing";
+    const fs::path liveDir = sandbox.path() / "live";
+    fs::create_directories(liveDir);
+    std::vector<Manager::SaveLocation> fakeLocations = {
+        {appId, missingDir.generic_string(), "Missing", false, "ghost_key"},
+        {appId, liveDir.generic_string(), "Live", true, "live_key"}};
+    Manager::CloudSaveManager::SetLocationProviderForTests(
+        [fakeLocations](uint32_t) { return fakeLocations; });
+
+    Manager::WebDavConfig emptyCfg;
+    OMNI_CHECK(Manager::CloudSaveManager::RestoreAppSaves(appId, emptyCfg));
+    OMNI_CHECK(ReadTestFile(liveDir / "flat.sav") == "FLAT_LATEST");
+    OMNI_CHECK(ReadTestFile(liveDir / "nested" / "deep.sav") == "DEEP_LATEST");
+    OMNI_CHECK(!fs::exists(liveDir / "old.sav")); // latest timestamp wins
+    OMNI_CHECK(!fs::exists(missingDir / "flat.sav"));
+
+    fs::remove_all(backupRoot);
+    Manager::CloudSaveManager::SetLocationProviderForTests({});
+    std::cout << "[PASS] TestLegacyFlatBackupRestore\n";
+}
+
+void TestPruneTimestamps() {
+    using Manager::PruneTimestamps;
+
+    // Fewer than / exactly keep entries: nothing to delete.
+    OMNI_CHECK(PruneTimestamps({}, 5).empty());
+    OMNI_CHECK(PruneTimestamps({"20250101_000000"}, 5).empty());
+    const std::vector<std::string> five = {"20250105_000000", "20250101_000000", "20250103_000000",
+                                           "20250102_000000", "20250104_000000"};
+    OMNI_CHECK(PruneTimestamps(five, 5).empty());
+
+    // Eight unsorted timestamps: the three oldest are doomed, newest-first order.
+    const std::vector<std::string> eight = {"20250103_000000", "20250108_000000", "20250101_000000",
+                                            "20250106_000000", "20250102_000000", "20250107_000000",
+                                            "20250104_000000", "20250105_000000"};
+    const auto doomed = PruneTimestamps(eight, 5);
+    OMNI_CHECK(doomed.size() == 3);
+    OMNI_CHECK(doomed[0] == "20250103_000000");
+    OMNI_CHECK(doomed[1] == "20250102_000000");
+    OMNI_CHECK(doomed[2] == "20250101_000000");
+
+    // Duplicates collapse instead of eating retention slots.
+    const std::vector<std::string> dupes = {"20250102_000000", "20250102_000000", "20250101_000000",
+                                            "20250103_000000", "20250103_000000", "20250104_000000"};
+    const auto doomedDupes = PruneTimestamps(dupes, 3);
+    OMNI_CHECK(doomedDupes.size() == 1);
+    OMNI_CHECK(doomedDupes[0] == "20250101_000000");
+
+    // keep = 0 deletes everything; ordering across midnight/date boundaries is
+    // chronological because the format is fixed-width.
+    OMNI_CHECK(PruneTimestamps({"20250101_235959", "20250102_000000"}, 0).size() == 2);
+    const auto boundary = PruneTimestamps({"20250102_000000", "20250101_235959"}, 1);
+    OMNI_CHECK(boundary.size() == 1);
+    OMNI_CHECK(boundary[0] == "20250101_235959");
+
+    std::cout << "[PASS] TestPruneTimestamps\n";
+}
+
 int main() {
     std::cout << "Running OmniSteam Cloud Save & WebDAV Tests...\n";
 
@@ -501,6 +828,9 @@ int main() {
     TestNestedRestorePathResolution();
     TestPercentEncodedRestoreFilenames();
     TestBackupAppSavesLocalSafeguard();
+    TestMultiLocationBackupRestoreRoundTrip();
+    TestLegacyFlatBackupRestore();
+    TestPruneTimestamps();
 
     std::cout << "All Cloud Save Tests Passed!\n";
     return 0;
