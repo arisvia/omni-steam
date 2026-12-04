@@ -148,7 +148,11 @@ WebDavConfig WebDavConfigFromStore() {
 template <typename Op>
 std::string HandleCloudOperation(const std::string& request, Op op, const char* okMsg, const char* failMsg) {
     const uint32_t appId = GetBodyAppId(GetRequestBody(request));
-    const bool success = op(appId, WebDavConfigFromStore());
+    const auto cfg = ConfigManager::ReadConfig();
+    WebDavConfig webdav = WebDavConfigFromDto(cfg);
+    if (!cfg.cloudEnabled)
+        webdav.serverUrl.clear(); // disabled cloud: local snapshot path, matching CLI/daemon semantics
+    const bool success = op(appId, webdav);
     std::ostringstream json;
     json << "{\"success\":" << (success ? "true" : "false") << ",\"message\":\"" << (success ? okMsg : failMsg)
          << "\"}";
@@ -523,55 +527,51 @@ std::string ApiRouter::HandleRequest(const std::string& request) {
 
     // 8. /api/unlock - Unlock Game & Match Keys
     if (request.rfind("POST /api/unlock", 0) == 0) {
-        std::string body = GetRequestBody(request);
-        uint32_t appId = 0;
-        size_t dlcCount = 0;
-        if (!body.empty()) {
-            std::regex idRegex("\"appId\"\\s*:\\s*(\\d+)");
-            std::smatch m;
-            if (std::regex_search(body, m, idRegex)) {
-                uint32_t parsed = 0;
-                if (ParseUint32Safe(m[1].str(), parsed)) {
-                    appId = parsed;
-                    auto details = SteamApi::GetAppDetails(appId);
-                    UnlockGameSpec spec;
-                    spec.appId = appId;
-                    spec.gameName = details.name.empty() ? ("App_" + std::to_string(appId)) : details.name;
-                    spec.dlcAppIds = details.dlcAppIds;
-                    dlcCount = spec.dlcAppIds.size();
+        const std::string body = GetRequestBody(request);
+        const uint32_t appId = GetBodyAppId(body);
+        if (appId == 0) {
+            return MakeHttpResponse(400, "application/json",
+                                    "{\"success\":false,\"message\":\"Missing or invalid appId\"}");
+        }
+        auto details = SteamApi::GetAppDetails(appId);
+        UnlockGameSpec spec;
+        spec.appId = appId;
+        spec.gameName = details.name.empty() ? ("App_" + std::to_string(appId)) : details.name;
+        spec.dlcAppIds = details.dlcAppIds;
 
-                    std::vector<uint32_t> targetDepotIds;
-                    auto appendOwnedDepots = [&targetDepotIds, &spec, appId](uint32_t ownerAppId) {
-                        std::set<uint32_t> uniqueDepots;
-                        for (const auto& d : SteamApi::GetAppDepots(ownerAppId)) {
-                            if (!d.isShared && uniqueDepots.insert(d.depotId).second) {
-                                targetDepotIds.push_back(d.depotId);
-                                uint32_t dlcOwner = d.dlcAppId != 0 ? d.dlcAppId : ownerAppId;
-                                if (dlcOwner != appId) {
-                                    spec.depotOwners[d.depotId] = dlcOwner;
-                                }
-                            }
-                        }
-                    };
-                    appendOwnedDepots(appId);
-                    for (uint32_t dlcAppId : details.dlcAppIds) {
-                        appendOwnedDepots(dlcAppId);
+        std::vector<uint32_t> targetDepotIds;
+        auto appendOwnedDepots = [&targetDepotIds, &spec, appId](uint32_t ownerAppId) {
+            std::set<uint32_t> uniqueDepots;
+            for (const auto& d : SteamApi::GetAppDepots(ownerAppId)) {
+                if (!d.isShared && uniqueDepots.insert(d.depotId).second) {
+                    targetDepotIds.push_back(d.depotId);
+                    uint32_t dlcOwner = d.dlcAppId != 0 ? d.dlcAppId : ownerAppId;
+                    if (dlcOwner != appId) {
+                        spec.depotOwners[d.depotId] = dlcOwner;
                     }
-                    auto matchedKeys = DepotKeyStore::FindKeysForUnlock(appId, {}, targetDepotIds);
-
-                    for (const auto& [depotId, keyHex] : matchedKeys) {
-                        if (depotId == appId) {
-                            spec.depotKeyHex = keyHex;
-                        }
-                        spec.depotKeys[depotId] = keyHex;
-                    }
-                    ScriptManager::SaveGameUnlock(spec);
                 }
             }
+        };
+        appendOwnedDepots(appId);
+        for (uint32_t dlcAppId : details.dlcAppIds) {
+            appendOwnedDepots(dlcAppId);
         }
+        auto matchedKeys = DepotKeyStore::FindKeysForUnlock(appId, {}, targetDepotIds);
+        for (const auto& [depotId, keyHex] : matchedKeys) {
+            if (depotId == appId) {
+                spec.depotKeyHex = keyHex;
+            }
+            spec.depotKeys[depotId] = keyHex;
+        }
+        const bool saved = ScriptManager::SaveGameUnlock(spec);
         std::ostringstream json;
-        json << "{\"success\":true,\"appId\":" << appId << ",\"dlcCount\":" << dlcCount << "}";
-        return MakeHttpResponse(200, "application/json", json.str());
+        json << "{\"success\":" << (saved ? "true" : "false") << ",\"appId\":" << appId
+             << ",\"dlcCount\":" << spec.dlcAppIds.size();
+        if (!saved) {
+            json << ",\"message\":\"Failed to write unlock script\"";
+        }
+        json << "}";
+        return MakeHttpResponse(saved ? 200 : 500, "application/json", json.str());
     }
 
     // 9. /api/toggle & /api/delete
@@ -683,8 +683,20 @@ std::string ApiRouter::HandleRequest(const std::string& request) {
             if (std::regex_search(body, m, rootRegex))
                 webdav.remoteRootPath = m[1].str();
         }
-        if (webdav.serverUrl.empty())
+        if (webdav.serverUrl.empty()) {
             webdav = WebDavConfigFromStore();
+        } else if (webdav.password.empty() || webdav.password == kKeepPasswordMarker) {
+            // "Saved password, left blank" must test with the stored credential,
+            // mirroring the config-save __OMNI_KEEP__ contract; otherwise the
+            // dashboard's Test button always fails for password-protected servers.
+            const auto stored = WebDavConfigFromStore();
+            if (webdav.serverUrl == stored.serverUrl) {
+                if (webdav.password.empty() || webdav.password == kKeepPasswordMarker)
+                    webdav.password = stored.password;
+                if (webdav.username.empty())
+                    webdav.username = stored.username;
+            }
+        }
         if (!IsValidWebDavUrl(webdav.serverUrl)) {
             return MakeHttpResponse(400, "application/json",
                                     "{\"success\":false,\"statusCode\":0,\"message\":\"Invalid WebDAV server URL\"}");

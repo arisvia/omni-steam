@@ -267,6 +267,17 @@ void SaveRvaCache(const std::string& cachePath) {
         if (base == 0 || addr < base) {
             continue;
         }
+        // The address must land inside the owning module's text span; a
+        // cross-module address (steamui entry applied at the wrong base)
+        // would otherwise persist as a plausible-looking pseudo-RVA.
+        uintptr_t textStart = 0;
+        size_t textSize = 0;
+        if (OmniPlatform::BinaryParser::GetModuleTextSection(itPat->second.moduleName, textStart, textSize) &&
+            (addr < textStart || addr >= textStart + textSize)) {
+            spdlog::warn("PatternLoader: Dropping {} from RVA cache: address outside {} text span", name,
+                         itPat->second.moduleName);
+            continue;
+        }
         entries.push_back({name, itPat->second.moduleName, static_cast<uint64_t>(addr - base)});
     }
     if (entries.empty()) {
@@ -347,14 +358,29 @@ uint64_t ParseRvaNode(const toml::node& node, bool arm64) {
 }
 
 // Applies a parsed signature document ([functions] table of name -> rva).
-size_t ApplyParsedSignatures(const toml::table& parsed, uintptr_t moduleBase, bool arm64) {
+// Entries for registered targets are filtered by module ownership: steamui
+// statically links the same WebSocket code and its TOML also publishes e.g.
+// BBuildAndAsyncSendFrame; applying that entry at the steamui base would
+// silently rebind the steamclient send-path hook to the wrong connection
+// object (and poison the RVA cache with a cross-module pseudo-RVA).
+// Unregistered names (schema probes, forward-compat entries) apply as before.
+size_t ApplyParsedSignatures(const toml::table& parsed, uintptr_t moduleBase, bool arm64,
+                             const std::string& moduleName = "") {
     size_t applied = 0;
     if (auto* functions = parsed["functions"].as_table()) {
         for (const auto& [name, node] : *functions) {
             uint64_t rva = ParseRvaNode(node, arm64);
             if (rva == 0 || rva > (512ull << 20))
                 continue;
-            g_resolvedAddresses[NormalizeFunctionName(std::string(name))] = moduleBase + rva;
+            std::string norm = NormalizeFunctionName(std::string(name));
+            auto itPat = g_patterns.find(norm);
+            if (itPat != g_patterns.end() && !moduleName.empty() &&
+                !SymbolTable::ModuleMatches(itPat->second.moduleName, moduleName)) {
+                spdlog::debug("PatternLoader: Skipping {} from {} (owned by {})", norm, moduleName,
+                              itPat->second.moduleName);
+                continue;
+            }
+            g_resolvedAddresses[norm] = moduleBase + rva;
             ++applied;
         }
     }
@@ -373,18 +399,18 @@ bool DeclaresMatchingHash(const toml::table& parsed, const std::string& moduleHa
 // Parse + hash-gate + apply for an in-memory TOML document. Callers inside
 // Initialize already hold g_patternMutex; the public wrapper takes the lock.
 size_t ApplySignatureDocumentUnlocked(const std::string& tomlText, uintptr_t moduleBase, const std::string& moduleHash,
-                                      bool arm64) {
+                                      bool arm64, const std::string& moduleName = "") {
     auto parsed = ParseTomlDocument(tomlText, false);
     if (!parsed || !DeclaresMatchingHash(*parsed, moduleHash))
         return 0;
-    return ApplyParsedSignatures(*parsed, moduleBase, arm64);
+    return ApplyParsedSignatures(*parsed, moduleBase, arm64, moduleName);
 }
 
 // Loads hash-keyed signature TOMLs produced by tools/harvest_signatures.py
 // (see .github/workflows/signature-harvest.yml). Each file declares the
 // SHA256 of the binary it was harvested from; only matching files apply.
 void LoadExternalSignatures(const std::string& signaturesDir, uintptr_t moduleBase, const std::string& moduleHash,
-                            bool arm64) {
+                            bool arm64, const std::string& moduleName) {
     if (moduleBase == 0)
         return;
 
@@ -409,7 +435,7 @@ void LoadExternalSignatures(const std::string& signaturesDir, uintptr_t moduleBa
         if (!DeclaresMatchingHash(*parsed, moduleHash))
             continue;
 
-        appliedFunctions += ApplyParsedSignatures(*parsed, moduleBase, arm64);
+        appliedFunctions += ApplyParsedSignatures(*parsed, moduleBase, arm64, moduleName);
         ++appliedFiles;
     }
 
@@ -432,7 +458,8 @@ std::string GetSignaturePlatformDir() {
 // Runtime remote fallback: fetches a fresh signature document from the CDN
 // mirrors when local sources cannot resolve every registered target. This is
 // what makes Windows pattern breakage self-healing across Steam updates.
-void FetchRemoteSignatures(const std::string& moduleHash, uintptr_t moduleBase, bool arm64) {
+void FetchRemoteSignatures(const std::string& moduleHash, uintptr_t moduleBase, bool arm64,
+                           const std::string& moduleName) {
     if (moduleHash.empty() || moduleBase == 0)
         return;
 
@@ -450,7 +477,7 @@ void FetchRemoteSignatures(const std::string& moduleHash, uintptr_t moduleBase, 
             if (resp.statusCode != 200 || resp.body.empty())
                 continue;
 
-            size_t applied = ApplySignatureDocumentUnlocked(resp.body, moduleBase, moduleHash, arm64);
+            size_t applied = ApplySignatureDocumentUnlocked(resp.body, moduleBase, moduleHash, arm64, moduleName);
             if (applied > 0) {
                 spdlog::info("PatternLoader: Fetched {} signatures from {}", applied, url);
                 return;
@@ -545,9 +572,9 @@ bool AllRegisteredTargetsResolved() {
 }
 
 size_t ApplySignatureDocumentText(const std::string& tomlText, uintptr_t moduleBase, const std::string& moduleHash,
-                                  bool arm64) {
+                                  bool arm64, const std::string& moduleName) {
     std::lock_guard<std::mutex> lock(g_patternMutex);
-    return ApplySignatureDocumentUnlocked(tomlText, moduleBase, moduleHash, arm64);
+    return ApplySignatureDocumentUnlocked(tomlText, moduleBase, moduleHash, arm64, moduleName);
 }
 
 void Initialize(const std::string& /*unused*/) {
@@ -579,11 +606,11 @@ void Initialize(const std::string& /*unused*/) {
                      client.hash);
         // A cache written before a signature drop can lack entries the shipped
         // TOMLs now carry for the same hash; top those up without rescanning.
-        LoadExternalSignatures(GetCacheDirectory() + "/signatures", client.base, client.hash, clientArm64);
-        LoadExternalSignatures("signatures", client.base, client.hash, clientArm64);
+        LoadExternalSignatures(GetCacheDirectory() + "/signatures", client.base, client.hash, clientArm64, client.name);
+        LoadExternalSignatures("signatures", client.base, client.hash, clientArm64, client.name);
         if (hasUi) {
-            LoadExternalSignatures(GetCacheDirectory() + "/signatures", ui.base, ui.hash, uiArm64);
-            LoadExternalSignatures("signatures", ui.base, ui.hash, uiArm64);
+            LoadExternalSignatures(GetCacheDirectory() + "/signatures", ui.base, ui.hash, uiArm64, ui.name);
+            LoadExternalSignatures("signatures", ui.base, ui.hash, uiArm64, ui.name);
         }
         if (AllRegisteredTargetsResolved()) {
             return;
@@ -593,11 +620,11 @@ void Initialize(const std::string& /*unused*/) {
 
     // 2. Merge harvested signature TOMLs shipped with the deployment,
     //    keyed to each module's own hash and applied at its own base.
-    LoadExternalSignatures(GetCacheDirectory() + "/signatures", client.base, client.hash, clientArm64);
-    LoadExternalSignatures("signatures", client.base, client.hash, clientArm64);
+    LoadExternalSignatures(GetCacheDirectory() + "/signatures", client.base, client.hash, clientArm64, client.name);
+    LoadExternalSignatures("signatures", client.base, client.hash, clientArm64, client.name);
     if (hasUi) {
-        LoadExternalSignatures(GetCacheDirectory() + "/signatures", ui.base, ui.hash, uiArm64);
-        LoadExternalSignatures("signatures", ui.base, ui.hash, uiArm64);
+        LoadExternalSignatures(GetCacheDirectory() + "/signatures", ui.base, ui.hash, uiArm64, ui.name);
+        LoadExternalSignatures("signatures", ui.base, ui.hash, uiArm64, ui.name);
     }
 
     // 3. Resolve remaining targets from each module's own symbol table
@@ -633,9 +660,9 @@ void Initialize(const std::string& /*unused*/) {
     //    local data). A size comparison would never fire on POSIX, where the
     //    manifest used to be empty, disabling the self-healing layer there.
     if (!AllRegisteredTargetsResolved()) {
-        FetchRemoteSignatures(client.hash, client.base, clientArm64);
+        FetchRemoteSignatures(client.hash, client.base, clientArm64, client.name);
         if (hasUi) {
-            FetchRemoteSignatures(ui.hash, ui.base, uiArm64);
+            FetchRemoteSignatures(ui.hash, ui.base, uiArm64, ui.name);
         }
     }
 

@@ -99,6 +99,50 @@ ArchProbeArmOnly = { rva_arm64 = "0x3000", source = "derived:string-xref" }
     std::cout << "[PASS] TestSignatureArchSelection\n";
 }
 
+void TestCrossModuleOwnershipGuard() {
+    // steamui statically links the same WebSocket code and its TOML publishes
+    // BBuildAndAsyncSendFrame too. Applying the steamui document must NOT
+    // rebind the steamclient-owned send hook (G1: silent send-path failure on
+    // Linux/macOS plus a poisoned cross-module RVA cache entry).
+    const uintptr_t clientBase = 0x10000000;
+    const uintptr_t uiBase = 0x20000000;
+    const std::string clientDoc = R"toml(
+binary_sha256 = "1111111111111111"
+[functions]
+BBuildAndAsyncSendFrame = { rva = "0x1000", source = "derived:string-xref" }
+)toml";
+    const std::string uiDoc = R"toml(
+binary_sha256 = "2222222222222222"
+[functions]
+BBuildAndAsyncSendFrame = { rva = "0x2000", source = "derived:string-xref" }
+FillInAppOverview = { rva = "0x3000", source = "derived:ui-dual-chain" }
+)toml";
+#if defined(OMNI_PLATFORM_WINDOWS)
+    const std::string clientName = "steamclient64.dll";
+    const std::string uiName = "steamui.dll";
+#elif defined(OMNI_PLATFORM_MACOS)
+    const std::string clientName = "steamclient.dylib";
+    const std::string uiName = "steamui.dylib";
+#else
+    const std::string clientName = "steamclient.so";
+    const std::string uiName = "steamui.so";
+#endif
+    OMNI_CHECK(PatternLoader::ApplySignatureDocumentText(clientDoc, clientBase, "1111111111111111", false,
+                                                         clientName) == 1);
+    OMNI_CHECK(PatternLoader::GetFunctionAddress("BBuildAndAsyncSendFrame") == clientBase + 0x1000);
+
+    // The steamui document applies its own FillInAppOverview but must skip the
+    // steamclient-owned send entry.
+    OMNI_CHECK(PatternLoader::ApplySignatureDocumentText(uiDoc, uiBase, "2222222222222222", false, uiName) == 1);
+    OMNI_CHECK(PatternLoader::GetFunctionAddress("BBuildAndAsyncSendFrame") == clientBase + 0x1000);
+    OMNI_CHECK(PatternLoader::GetFunctionAddress("FillInAppOverview") == uiBase + 0x3000);
+
+    // Without a module context (legacy callers / unregistered probes) the
+    // historical apply-all behaviour is preserved.
+    OMNI_CHECK(PatternLoader::ApplySignatureDocumentText(uiDoc, uiBase, "2222222222222222") == 2);
+    std::cout << "[PASS] TestCrossModuleOwnershipGuard\n";
+}
+
 void TestSteamIPCBuffer() {
     SteamIPC::BufferWriter writer;
     writer.Write<uint32_t>(1361510);
@@ -332,6 +376,7 @@ int main() {
     TestPatternLoader();
     TestSignatureDocumentSchema();
     TestSignatureArchSelection();
+    TestCrossModuleOwnershipGuard();
     TestSteamIPCBuffer();
     TestIPCHeaderValidation();
     TestManifestClientResolution();

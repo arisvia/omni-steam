@@ -369,6 +369,8 @@ int main(int argc, char* argv[]) {
                 }
             }
             Manager::WebDavConfig webdav = Manager::WebDavConfigFromDto(config);
+            if (!hasWebDav)
+                webdav.serverUrl.clear(); // disabled cloud: local snapshot path, not a silent upload
             if (targetAppId != 0) {
                 if (!Manager::SavePathResolver::IsCloudSyncEnabled(targetAppId)) {
                     if (!silent) {
