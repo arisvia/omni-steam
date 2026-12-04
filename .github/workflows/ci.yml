@@ -58,7 +58,7 @@ jobs:
             cmake_args: "-DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES='arm64;x86_64'"
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           submodules: recursive
 
@@ -74,7 +74,7 @@ jobs:
           brew install curl ccache
 
       - name: Cache ccache
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: |
             ~/.cache/ccache
@@ -85,7 +85,7 @@ jobs:
             ccache-${{ matrix.platform_id }}-
 
       - name: Cache CMake FetchContent
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: build/_deps
           key: cmake-fetch-${{ matrix.platform_id }}-${{ hashFiles('CMakeLists.txt') }}
@@ -135,14 +135,14 @@ jobs:
           fi
 
       - name: Upload Core Artifacts
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: omnisteam-core-${{ matrix.platform_id }}
           path: dist/core/*
           if-no-files-found: ignore
 
       - name: Upload CLI Artifacts
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: omnisteam-cli-${{ matrix.platform_id }}
           path: dist/cli/*

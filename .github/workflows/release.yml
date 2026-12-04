@@ -37,7 +37,7 @@ jobs:
             # TLS/curl come from the universal macOS SDK (see CMakeLists.txt).
             cmake_args: "-DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES='arm64;x86_64'"
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           submodules: recursive
 
@@ -140,7 +140,7 @@ jobs:
           done
 
       - name: Upload Binary Packages
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: packages-${{ matrix.platform_id }}
           path: packages/*
@@ -150,8 +150,8 @@ jobs:
     name: Package Decky Loader Plugin
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 20
       - name: Build Decky Plugin
@@ -168,7 +168,7 @@ jobs:
           cd plugins/decky-omnisteam
           zip -r "../../packages/decky-omnisteam.zip" plugin.json package.json main.py dist
       - name: Upload Decky Package
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: packages-decky
           path: packages/*
@@ -179,9 +179,9 @@ jobs:
     needs: [build-binaries, build-decky-plugin]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Download all packages
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           path: all-packages
           merge-multiple: true
@@ -202,7 +202,7 @@ jobs:
           fi
 
       - name: Publish to GitHub Releases
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
           tag_name: ${{ steps.release_tag.outputs.tag_name }}
           name: ${{ steps.release_tag.outputs.release_name }}
