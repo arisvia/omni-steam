@@ -471,7 +471,6 @@ const char* kRawIndexHtml = R"rawhtml(<!DOCTYPE html>
             <div class="core-controls">
                 <select id="channelSelect">
                     <option value="release">Release (正式版)</option>
-                    <option value="nightly">Nightly (每夜版)</option>
                 </select>
                 <button class="btn-primary" id="btnInstallCore" onclick="installCore()"><span data-i18n="btnInstall">🚀 一键安装/更新 Core</span></button>
                 <button class="btn-secondary" onclick="uninstallCore()"><span data-i18n="btnUninstall">🗑️ 卸载</span></button>

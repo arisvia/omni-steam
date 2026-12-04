@@ -146,6 +146,14 @@ std::string CoreInstaller::GetLatestRemoteVersion(const std::string& channel) {
 }
 
 InstallResult CoreInstaller::InstallCore(const std::string& channel) {
+    // The nightly channel has no producer: no workflow publishes a `nightly`
+    // branch or nightly assets, so every URL below would 404 and the user
+    // would only see a generic download failure. Fail fast with the truth.
+    if (channel == "nightly") {
+        return {false, "Nightly 渠道暂未开放（没有发布流水线产出每夜构建）。请使用默认 release 渠道，"
+                       "或从本地构建产物安装。"};
+    }
+
     std::string steamPath = OmniPlatform::Paths::GetSteamInstallPath();
     if (steamPath.empty() || !fs::exists(steamPath)) {
         spdlog::error("CoreInstaller: Target Steam install path does not exist: {}", steamPath);
@@ -202,19 +210,14 @@ InstallResult CoreInstaller::InstallCore(const std::string& channel) {
     }
 #endif
 
-    // 2. Fetch from GitHub release / nightly with automatic fallback URLs and archive extraction
+    // 2. Fetch from GitHub releases with automatic fallback URLs and archive
+    //    extraction. Only release assets exist: binaries are never committed to
+    //    main/nightly branches, so raw-branch fallbacks would always 404.
     for (const auto& assetName : assetCandidates) {
         std::vector<std::string> downloadSources;
-        if (channel == "nightly") {
-            downloadSources.push_back(std::string(OmniEndpoints::GitHub::kRawBaseUrl) + "/nightly/" + assetName);
-            downloadSources.push_back(std::string(OmniEndpoints::GitHub::kJsDelivrNightlyBase) + assetName);
-        } else {
-            downloadSources.push_back(std::string(OmniEndpoints::GitHub::kReleasesLatestDownload) + assetName);
-            downloadSources.push_back(std::string(OmniEndpoints::GitHub::kReleasesDownloadBase) + "v" +
-                                      std::string(OMNISTEAM_VERSION) + "/" + assetName);
-            downloadSources.push_back(std::string(OmniEndpoints::GitHub::kRawBaseUrl) + "/main/" + assetName);
-            downloadSources.push_back(std::string(OmniEndpoints::GitHub::kJsDelivrMainBase) + assetName);
-        }
+        downloadSources.push_back(std::string(OmniEndpoints::GitHub::kReleasesLatestDownload) + assetName);
+        downloadSources.push_back(std::string(OmniEndpoints::GitHub::kReleasesDownloadBase) + "v" +
+                                  std::string(OMNISTEAM_VERSION) + "/" + assetName);
         for (const auto& downloadUrl : downloadSources) {
             spdlog::info("CoreInstaller: Downloading Core asset from {}", downloadUrl);
             auto resp = OmniPlatform::Http::Get(downloadUrl, 30000);

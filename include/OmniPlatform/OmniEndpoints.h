@@ -18,8 +18,6 @@ inline constexpr const char* kApiReleasesLatest = "https://api.github.com/repos/
 inline constexpr const char* kReleasesLatestDownload =
     "https://github.com/arisvia/omni-steam/releases/latest/download/";
 inline constexpr const char* kReleasesDownloadBase = "https://github.com/arisvia/omni-steam/releases/download/";
-inline constexpr const char* kJsDelivrMainBase = "https://cdn.jsdelivr.net/gh/arisvia/omni-steam@main/";
-inline constexpr const char* kJsDelivrNightlyBase = "https://cdn.jsdelivr.net/gh/arisvia/omni-steam@nightly/";
 
 // 远程全局 Depot 解密 Key 二进制数据库与加速 CDN 镜像
 inline constexpr const char* kDepotKeysBin = "https://raw.githubusercontent.com/arisvia/omni-steam/data/depotkeys.bin";
