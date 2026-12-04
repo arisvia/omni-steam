@@ -2152,7 +2152,11 @@ def main() -> int:
     if toml_path.exists():
         try:
             import tomllib
-
+        except ImportError:
+            print("[derive] ERROR: merging an existing TOML needs Python >= 3.11 (tomllib); "
+                  "refusing to clobber upstream entries", file=sys.stderr)
+            return 1
+        try:
             prior = tomllib.loads(toml_path.read_text(encoding="utf-8"))
             prior_funcs = prior.get("functions", {})
             merged_count = 0

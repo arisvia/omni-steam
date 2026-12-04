@@ -17,6 +17,12 @@ permissions:
   contents: write
   issues: write
 
+# Both this workflow and signature-harvest rebuild the orphan `data` branch;
+# they must never run concurrently or the later force-push erases the other.
+concurrency:
+  group: data-branch-write
+  cancel-in-progress: false
+
 jobs:
   sync-and-merge:
     name: Sync & Merge Depot Keys
@@ -54,8 +60,10 @@ jobs:
       - name: Sync from Upstream Sources (Scheduled / Manual)
         id: sync_upstream
         if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        env:
+          UPSTREAM_URLS: ${{ inputs.upstream_urls }}
         run: |
-          SOURCES="${{ inputs.upstream_urls }}"
+          SOURCES="$UPSTREAM_URLS"
           python tools/depot_key_tool.py merge_sources depotkeys.bin $SOURCES > /tmp/sync_output.txt
           cat /tmp/sync_output.txt
           MODIFIED=$(git status --porcelain depotkeys.bin | wc -l)
@@ -63,10 +71,9 @@ jobs:
 
       - name: Save Issue Content
         if: github.event_name == 'issues'
-        run: |
-          cat << 'EOF' > /tmp/issue_body.md
-          ${{ github.event.issue.body }}
-          EOF
+        env:
+          ISSUE_BODY: ${{ github.event.issue.body }}
+        run: printf '%s' "$ISSUE_BODY" > /tmp/issue_body.md
 
       - name: Validate & Merge Key from Issue
         id: process_key
@@ -91,14 +98,18 @@ jobs:
         if: |
           (steps.sync_upstream.outputs.modified != '0' && steps.sync_upstream.outputs.modified != '') ||
           steps.process_key.outputs.result == 'MERGED'
+        env:
+          RESULT: ${{ steps.process_key.outputs.result }}
+          DEPOT_ID: ${{ steps.process_key.outputs.depot_id }}
+          GAME_TITLE: ${{ steps.process_key.outputs.game_title }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           
           # Reset data branch to a single root commit (orphan), keeping depotkeys.bin and signatures/ intact
           COMMIT_MSG="chore(data): sync depot keys database [skip ci]"
-          if [ "${{ steps.process_key.outputs.result }}" = "MERGED" ]; then
-            COMMIT_MSG="chore(data): merge depot ${{ steps.process_key.outputs.depot_id }} for ${{ steps.process_key.outputs.game_title }} [skip ci]"
+          if [ "$RESULT" = "MERGED" ]; then
+            COMMIT_MSG="chore(data): merge depot $DEPOT_ID for $GAME_TITLE [skip ci]"
           fi
           
           git checkout --orphan data-squashed
@@ -114,11 +125,13 @@ jobs:
       - name: Comment on Issue (Success)
         if: steps.process_key.outputs.result == 'MERGED'
         uses: actions/github-script@v9
+        env:
+          DEPOT_ID: ${{ steps.process_key.outputs.depot_id }}
+          GAME_TITLE: ${{ steps.process_key.outputs.game_title }}
+          APP_ID: ${{ steps.process_key.outputs.app_id }}
         with:
           script: |
-            const depotId = '${{ steps.process_key.outputs.depot_id }}';
-            const gameTitle = '${{ steps.process_key.outputs.game_title }}';
-            const appId = '${{ steps.process_key.outputs.app_id }}';
+            const { DEPOT_ID: depotId, GAME_TITLE: gameTitle, APP_ID: appId } = process.env;
             await github.rest.issues.createComment({
               owner: context.repo.owner,
               repo: context.repo.repo,
@@ -155,9 +168,11 @@ jobs:
       - name: Comment on Issue (Conflict / Invalid)
         if: steps.process_key.outputs.result == 'CONFLICT_REQUIRES_MANUAL_REVIEW' || steps.process_key.outputs.result == 'INVALID_KEY' || steps.process_key.outputs.result == 'INVALID_FORM'
         uses: actions/github-script@v9
+        env:
+          RESULT: ${{ steps.process_key.outputs.result }}
         with:
           script: |
-            const result = '${{ steps.process_key.outputs.result }}';
+            const result = process.env.RESULT;
             let message = '';
             if (result === 'CONFLICT_REQUIRES_MANUAL_REVIEW') {
               message = `### ⚠️ Key Conflict Warning\n\nThis Depot ID already exists in the database with a **different** decryption key.\n\nTo prevent database pollution and malicious overwrites, an automatic overwrite was blocked. A maintainer will manually verify this key.`;

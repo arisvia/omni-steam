@@ -111,6 +111,13 @@ jobs:
       - name: Run Unit Tests
         run: |
           ctest --test-dir build --output-on-failure -C Release
+      - name: Run Unit Tests (macOS x86_64 slice under Rosetta)
+        if: runner.os == 'macOS'
+        run: |
+          # The Steam macOS client is an x86_64 process (Rosetta 2); the arm64
+          # host's native ctest above never exercises the slice users load.
+          # Test binaries are universal, so run the whole suite again as x86_64.
+          arch -x86_64 ctest --test-dir build --output-on-failure -C Release
 
       - name: Package Distributables
         run: |

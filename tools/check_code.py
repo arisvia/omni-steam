@@ -141,19 +141,22 @@ def run_clang_format(files: List[Path]) -> bool:
     return True
 
 def check_cmake_coverage(root_dir: str) -> List[str]:
-    """Every .cpp under src/ must be referenced by CMakeLists.txt. Hand-maintained
-    source lists silently drop new files and only fail at link time (e.g. a
-    missing StatsClient.cpp surfaced as undefined symbols on CI)."""
+    """Every .cpp under src/ and apps/ must be referenced by CMakeLists.txt.
+    Hand-maintained source lists silently drop new files and only fail at link
+    time (e.g. a missing StatsClient.cpp surfaced as undefined symbols on CI)."""
     cmake = Path(root_dir) / "CMakeLists.txt"
     if not cmake.exists():
         return []
-    referenced = set(re.findall(r"src/[\w/]+\.cpp", cmake.read_text(encoding="utf-8")))
+    referenced = set(re.findall(r"(?:src|apps)/[\w/]+\.cpp", cmake.read_text(encoding="utf-8")))
     issues: List[str] = []
-    src_root = Path(root_dir) / "src"
-    for cpp in sorted(src_root.rglob("*.cpp")):
-        rel = cpp.relative_to(root_dir).as_posix()
-        if rel not in referenced:
-            issues.append(rel)
+    for sub in ("src", "apps"):
+        root = Path(root_dir) / sub
+        if not root.exists():
+            continue
+        for cpp in sorted(root.rglob("*.cpp")):
+            rel = cpp.relative_to(root_dir).as_posix()
+            if rel not in referenced:
+                issues.append(rel)
     return issues
 
 

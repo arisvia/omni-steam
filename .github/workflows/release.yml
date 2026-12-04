@@ -71,21 +71,35 @@ jobs:
           restore-keys: |
             cmake-fetch-rel-${{ matrix.platform_id }}-
 
-      - name: Configure CMake
+      - name: Configure & Build (Linux, bullseye toolchain for SteamRT glibc)
+        if: runner.os == 'Linux'
+        run: |
+          # SteamRT steamrt3c is Debian 11 (glibc 2.31); a core built on the
+          # ubuntu-latest host references GLIBC_2.34+ symbols and ld.so silently
+          # skips the preload on Deck/SteamRT. Build the SHIPPED artifacts in
+          # bullseye, same toolchain as the hook-smoke gate (smoke == release).
+          docker run --rm -v "$PWD:/src" -w /src debian:bullseye bash -c '
+            set -e
+            printf "deb http://archive.debian.org/debian bullseye main\ndeb http://archive.debian.org/debian-security bullseye-security main\n" > /etc/apt/sources.list
+            apt-get -o Acquire::Check-Valid-Until=false update
+            apt-get -o Acquire::Check-Valid-Until=false install -y --no-install-recommends g++ ninja-build python3-pip ca-certificates git libssl-dev libcurl4-openssl-dev
+            pip3 install cmake
+            cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTS=OFF
+            cmake --build build --parallel 2
+          '
+
+      - name: Configure CMake (Windows/macOS)
+        if: runner.os != 'Linux'
         run: |
           EXTRA_ARGS=""
           if command -v ccache &>/dev/null; then
             EXTRA_ARGS="-DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache"
           fi
-          cmake -B build ${{ matrix.cmake_args }} $EXTRA_ARGS
+          cmake -B build ${{ matrix.cmake_args }} $EXTRA_ARGS -DBUILD_TESTS=OFF
 
-      - name: Build OmniSteam Core & CLI
-        run: |
-          if [ "${{ runner.os }}" = "Linux" ]; then
-            cmake --build build --config Release --parallel 2
-          else
-            cmake --build build --config Release --parallel
-          fi
+      - name: Build OmniSteam Core & CLI (Windows/macOS)
+        if: runner.os != 'Linux'
+        run: cmake --build build --config Release --parallel
 
       - name: Package Core & CLI Distributables
         run: |
@@ -94,27 +108,43 @@ jobs:
           # Windows packaging
           if [ "${{ runner.os }}" = "Windows" ]; then
             cp build/bin/Release/*xinput* dist/core/ 2>/dev/null || true
+            cp build/bin/*xinput* dist/core/ 2>/dev/null || true
             cp build/bin/Release/*omnisteam.dll dist/core/ 2>/dev/null || true
             cp build/lib/*omnisteam.dll dist/core/ 2>/dev/null || true
-            7z a "packages/omnisteam-core-${{ matrix.platform_id }}.zip" ./dist/core/*
-
             cp build/bin/Release/omnisteam.exe dist/cli/ 2>/dev/null || true
             cp build/bin/omnisteam.exe dist/cli/ 2>/dev/null || true
+            # Both halves of the injection pair are mandatory; an empty or
+            # partial package must fail the release, not ship silently.
+            ls dist/core/xinput1_4.dll dist/core/libomnisteam.dll dist/cli/omnisteam.exe
+            7z a "packages/omnisteam-core-${{ matrix.platform_id }}.zip" ./dist/core/*
             7z a "packages/omnisteam-cli-${{ matrix.platform_id }}.zip" ./dist/cli/*
-          else
-            # Linux & macOS packaging
-            cp build/lib/*omnisteam* dist/core/ 2>/dev/null || true
+          elif [ "${{ runner.os }}" = "macOS" ]; then
+            cp build/lib/*omnisteam* dist/core/
+            cp build/bin/omnisteam dist/cli/
+            ls dist/core/libomnisteam.dylib dist/cli/omnisteam
             tar -czf "packages/omnisteam-core-${{ matrix.platform_id }}.tar.gz" -C dist/core .
-
-            cp build/bin/omnisteam dist/cli/ 2>/dev/null || true
+            tar -czf "packages/omnisteam-cli-${{ matrix.platform_id }}.tar.gz" -C dist/cli .
+          else
+            cp build/lib/libomnisteam.so dist/core/
+            cp build/bin/omnisteam dist/cli/
+            ls dist/core/libomnisteam.so dist/cli/omnisteam
+            tar -czf "packages/omnisteam-core-${{ matrix.platform_id }}.tar.gz" -C dist/core .
             tar -czf "packages/omnisteam-cli-${{ matrix.platform_id }}.tar.gz" -C dist/cli .
           fi
+
+          # Checksum sidecars: CoreInstaller/DepotKeyStore verify <url>.sha256
+          # when published; without these the download verification is a no-op.
+          cd packages
+          for f in *; do
+            sha256sum "$f" | cut -d' ' -f1 > "$f.sha256"
+          done
 
       - name: Upload Binary Packages
         uses: actions/upload-artifact@v7
         with:
           name: packages-${{ matrix.platform_id }}
           path: packages/*
+          if-no-files-found: error
 
   build-decky-plugin:
     name: Package Decky Loader Plugin
@@ -127,7 +157,7 @@ jobs:
       - name: Build Decky Plugin
         run: |
           cd plugins/decky-omnisteam
-          npm install --no-audit --no-fund
+          npm ci --no-audit --no-fund
           npm run build
       - name: Package Decky Plugin
         run: |
@@ -141,6 +171,7 @@ jobs:
         with:
           name: packages-decky
           path: packages/*
+          if-no-files-found: error
 
   publish-release:
     name: Publish Release Assets
@@ -162,9 +193,11 @@ jobs:
             echo "release_name=Release ${GITHUB_REF#refs/tags/}" >> $GITHUB_OUTPUT
             echo "prerelease=false" >> $GITHUB_OUTPUT
           else
+            # Rolling dispatch builds must not pollute /releases/latest, which
+            # CoreInstaller's stable channel resolves.
             echo "tag_name=latest" >> $GITHUB_OUTPUT
             echo "release_name=OmniSteam Rolling Release" >> $GITHUB_OUTPUT
-            echo "prerelease=false" >> $GITHUB_OUTPUT
+            echo "prerelease=true" >> $GITHUB_OUTPUT
           fi
 
       - name: Publish to GitHub Releases

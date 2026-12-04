@@ -21,6 +21,7 @@ on:
     branches: [ main ]
     paths:
       - 'src/**'
+      - 'include/**'
       - 'CMakeLists.txt'
       - 'tools/smoke_status.py'
       - 'tools/verify_appdata_alias.py'
@@ -413,7 +414,6 @@ jobs:
           ( for i in $(seq 1 240); do xattr -dr com.apple.quarantine "$HOME/Library/Application Support/Steam" "$HOME/Applications/Steam.app" 2>/dev/null; sleep 1; done ) >/dev/null 2>&1 &
           pkill -x TextEdit 2>/dev/null || true
           # CI escape hatch: rewrite the updater's `open -n` spawn into a direct
-          strings "$HOST" 2>/dev/null | grep -iE "launchcontext|clientmode|updatermode|runasclient|forceclient|steamupdate" | head -8 || true
           # exec (env-preserving) inside SpawnInterpose; product default is off.
           export OMNISTEAM_FORCE_DIRECT_SPAWN=1
           # The bootstrapper self-update leaves Steam.app invalid (binary
@@ -421,6 +421,7 @@ jobs:
           # Launch the AppBundle host directly - steamclient.dylib sits next
           # to it; no bootstrap chain / LaunchServices needed for the smoke.
           HOST="$HOME/Library/Application Support/Steam/Steam.AppBundle/Steam/Contents/MacOS/steam_osx"
+          strings "$HOST" 2>/dev/null | grep -iE "launchcontext|clientmode|updatermode|runasclient|forceclient|steamupdate" | head -8 || true
           ls -la "$HOME/Applications/Steam.app/Contents/MacOS/" 2>/dev/null | head -6 || true
           # ipcserver is required for SteamAPI_Init; launchd cannot start it on
           # headless runners, so ensure it runs directly instead of killing it.

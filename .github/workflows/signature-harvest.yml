@@ -43,6 +43,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
 
       - name: Install tools
         run: |
@@ -258,6 +261,9 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
 
       - name: Install Steam silently
         shell: powershell
@@ -324,9 +330,10 @@ jobs:
             New-Item -ItemType Directory -Force -Path steam-dist-ref | Out-Null
             Copy-Item (Join-Path $env:STEAM_DIR 'ref_steamclient64.dll') steam-dist-ref/
           }
-          Get-ChildItem steam-dist, steam-dist-ref
-          Copy-Item (Join-Path $env:STEAM_DIR 'steamclient64.dll') steam-dist/
-          if (Test-Path (Join-Path $env:STEAM_DIR 'steamui.dll')) { Copy-Item (Join-Path $env:STEAM_DIR 'steamui.dll') steam-dist/ }
+          # steam-dist-ref only exists when the installer poll saw a ref binary;
+          # listing a missing path terminates the step under pwsh ErrorActionPreference=Stop.
+          Get-ChildItem steam-dist
+          if (Test-Path steam-dist-ref) { Get-ChildItem steam-dist-ref }
           Get-ChildItem steam-dist
 
       - name: Harvest signatures
@@ -432,6 +439,9 @@ jobs:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
 
       - name: Download, run once and collect Steam client
         run: |
@@ -530,6 +540,11 @@ jobs:
   collect-and-push:
     name: Collect & Push Signatures
     runs-on: ubuntu-latest
+    # Serialize with process_depot_keys: both rebuild the orphan `data` branch,
+    # and a concurrent force-push from either side erases the other's update.
+    concurrency:
+      group: data-branch-write
+      cancel-in-progress: false
     needs: [harvest-linux, harvest-windows, harvest-macos]
     # Single `if` (duplicate `if` keys are rejected by GitHub's YAML parser ->
     # startup_failure for the whole workflow, which also silently disabled the
