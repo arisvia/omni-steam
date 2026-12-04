@@ -45,6 +45,19 @@ void TestDeckyPluginSchema() {
     OMNI_CHECK(pkg.find("\"main\": \"dist/index.js\"") != std::string::npos);
     OMNI_CHECK(pkg.find("rollup -c") != std::string::npos);
     OMNI_CHECK(FindFile("plugins/decky-omnisteam/rollup.config.mjs"));
+    // Decky Python backend: browser fetch() is blocked by CEF CORS/Origin, so
+    // the frontend must go through serverApi.callPluginMethod into main.py.
+    const std::string mainPy = ReadTestFile(ResolvePath("plugins/decky-omnisteam/main.py"));
+    OMNI_CHECK(!mainPy.empty());
+    OMNI_CHECK(mainPy.find("async def get_scripts") != std::string::npos);
+    OMNI_CHECK(mainPy.find("async def unlock_app") != std::string::npos);
+    const std::string frontend = ReadTestFile(ResolvePath("plugins/decky-omnisteam/src/index.tsx"));
+    OMNI_CHECK(frontend.find("callPluginMethod") != std::string::npos);
+    // Pin the no-browser-direct-HTTP contract: zero fetch() in the frontend.
+    OMNI_CHECK(frontend.find("fetch(") == std::string::npos);
+    // Release zip must ship the Python backend alongside the built bundle.
+    const std::string release = ReadTestFile(ResolvePath(".github/workflows/release.yml"));
+    OMNI_CHECK(release.find("plugin.json package.json main.py dist") != std::string::npos);
     std::cout << "[PASS] TestDeckyPluginSchema\n";
 }
 

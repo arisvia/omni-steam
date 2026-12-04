@@ -63,9 +63,17 @@ echo "✓ Added systemd user environment hook at ${ENV_FILE}"
 # 5. Setup Decky plugin if Decky Loader is present
 DECKY_PLUGINS_DIR="${HOME_DIR}/homebrew/plugins"
 if [ -d "${DECKY_PLUGINS_DIR}" ]; then
-    mkdir -p "${DECKY_PLUGINS_DIR}/decky-omnisteam"
-    cp -r "${PROJECT_ROOT}/plugins/decky-omnisteam/"* "${DECKY_PLUGINS_DIR}/decky-omnisteam/"
-    echo "✓ Installed Decky Loader plugin into ${DECKY_PLUGINS_DIR}/decky-omnisteam"
+    PLUGIN_SRC="${PROJECT_ROOT}/plugins/decky-omnisteam"
+    if [ -f "${PLUGIN_SRC}/dist/index.js" ]; then
+        mkdir -p "${DECKY_PLUGINS_DIR}/decky-omnisteam"
+        cp "${PLUGIN_SRC}/plugin.json" "${PLUGIN_SRC}/package.json" "${PLUGIN_SRC}/main.py" "${DECKY_PLUGINS_DIR}/decky-omnisteam/"
+        cp -r "${PLUGIN_SRC}/dist" "${DECKY_PLUGINS_DIR}/decky-omnisteam/"
+        echo "✓ Installed Decky Loader plugin into ${DECKY_PLUGINS_DIR}/decky-omnisteam"
+    else
+        echo "⚠ Decky plugin NOT installed: ${PLUGIN_SRC}/dist/index.js is missing."
+        echo "  Build it first: cd ${PLUGIN_SRC} && npm install --no-audit --no-fund && npm run build"
+        echo "  Then re-run this installer."
+    fi
 fi
 
 echo ""

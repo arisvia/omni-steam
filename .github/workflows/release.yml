@@ -162,10 +162,11 @@ jobs:
       - name: Package Decky Plugin
         run: |
           mkdir -p packages
-          # Ship the built bundle + manifests, not the TypeScript sources:
-          # Decky Loader loads dist/index.js (package.json "main").
+          # Ship the built bundle + Python backend + manifests, not the
+          # TypeScript sources: Decky Loader loads dist/index.js (package.json
+          # "main") and main.py (Python backend).
           cd plugins/decky-omnisteam
-          zip -r "../../packages/decky-omnisteam.zip" plugin.json package.json dist
+          zip -r "../../packages/decky-omnisteam.zip" plugin.json package.json main.py dist
       - name: Upload Decky Package
         uses: actions/upload-artifact@v7
         with:
