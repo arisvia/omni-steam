@@ -217,15 +217,17 @@ void TestRestorePathContainment() {
         "/dav/OmniSteam_Saves/10/20261120_120000/",
     };
     for (const auto& href : hostilePaths)
-        OMNI_CHECK(!Manager::CloudSavePath::ResolveRestorePath(root.generic_string(), href, remoteDir).has_value());
+        OMNI_CHECK(
+            !Manager::CloudSavePath::ResolveRestorePath(root.path().generic_string(), href, remoteDir).has_value());
     OMNI_CHECK(
         !Manager::CloudSavePath::ResolveRestorePath("", "/dav/OmniSteam_Saves/10/20261120_120000/save.dat", remoteDir)
              .has_value());
 
 #ifndef _WIN32
-    fs::create_directory_symlink(outside, root / "linked");
-    OMNI_CHECK(!Manager::CloudSavePath::ResolveRestorePath(
-                    root.generic_string(), "/dav/OmniSteam_Saves/10/20261120_120000/linked/escape.dat", remoteDir)
+    fs::create_directory_symlink(outside.path(), root.path() / "linked");
+    OMNI_CHECK(!Manager::CloudSavePath::ResolveRestorePath(root.path().generic_string(),
+                                                           "/dav/OmniSteam_Saves/10/20261120_120000/linked/escape.dat",
+                                                           remoteDir)
                     .has_value());
 #endif
 
@@ -352,8 +354,8 @@ void TestPercentEncodedRestoreFilenames() {
     OMNI_CHECK(*pct == root.path() / "100%.sav");
 
     // Single decode only: %2520 must become literal "%20", never space
-    const auto pct20 =
-        Manager::CloudSavePath::ResolveRestorePath(root.generic_string(), remoteDir + "/100%2520save.sav", remoteDir);
+    const auto pct20 = Manager::CloudSavePath::ResolveRestorePath(root.path().generic_string(),
+                                                                  remoteDir + "/100%2520save.sav", remoteDir);
     OMNI_CHECK(pct20.has_value());
     OMNI_CHECK(*pct20 == root.path() / "100%20save.sav");
 

@@ -20,6 +20,10 @@ std::string ResolvePath(const std::string& relativePath) {
     }
     return "";
 }
+
+bool FindFile(const std::string& relativePath) {
+    return !ResolvePath(relativePath).empty();
+}
 } // namespace
 
 void TestPackagingDefinitions() {
@@ -42,6 +46,10 @@ void TestSignatureAssetsIntegrity() {
     OMNI_CHECK(FindFile("signatures/anchor-map-windows.json"));
     OMNI_CHECK(std::string(OmniEndpoints::SignatureDb::kJsDelivrBase).find("@data/signatures") != std::string::npos);
     OMNI_CHECK(std::string(OmniEndpoints::SignatureDb::kRawBase).find("/data/signatures") != std::string::npos);
+    const std::string map = ReadTestFile(ResolvePath("signatures/anchor-map-windows.json"));
+    // CUserAppInfo vtable slot 0 is a string-keyed getter, not the three-argument
+    // CAppInfoCache::GetOrAddAppData. The latter is derived from its VProf name.
+    OMNI_CHECK(map.find("GetAppDataFromAppInfo") == std::string::npos);
     std::cout << "[PASS] TestSignatureAssetsIntegrity\n";
 }
 
