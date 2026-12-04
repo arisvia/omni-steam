@@ -18,6 +18,11 @@
 | **`DepotKeyTests`** | `test_depot_keys` | `tests/test_depot_keys.cpp` | **Depot 密钥仓库**：`depotkeys.bin` 二进制加载、二分查找、恶意头防护（数量上限/溢出）。 |
 | **`PicsTokenTests`** | `test_pics_token` | `tests/test_pics_token.cpp` | **PICS 令牌注入器**：eMsg 8903 报文改写（令牌注入/覆盖/已正确则跳过）、无关字段逐字节保留、畸形输入安全拒绝。 |
 | **`StatsProtoTests`** | `test_stats_proto` | `tests/test_stats_proto.cpp` | **protobuf 字段操作库**：varint 往返（含负数 10 字节编码）、fixed64 读取、追加覆盖语义、repeated 字段剥离、畸形输入安全拒绝。 |
+| **`SteamApiMetadataTests`** | `test_steam_api` | `tests/test_steam_api.cpp` | **Store + PICS 元数据合并**：预购/下架 DLC 保留、depot 归属（dlcappid/sharedinstall）、名称来源优先级（离线 fixture）。 |
+| **`HookStatusTests`** | `test_hook_status` | `tests/test_hook_status.cpp` | **Hook 注册表快照与 core_status.json 序列化**：冒烟门禁基线字段完整性。 |
+| **`NetPacketWireTests`** | `test_net_packet_wire` | `tests/test_net_packet_wire.cpp` | **畸形 wire 帧边界**：UnpackRaw 对截断/越界报文的安全拒绝（无 hook 依赖）。 |
+| **`StatsCacheTests`** | `test_stats_cache` | `tests/test_stats_cache.cpp` | **成就捐赠者缓存**：并发写入与持久化记录完整性。 |
+| **`JsonFieldTests`** | `test_json_field` | `tests/test_json_field.cpp` | **共享 JSON 字段提取**：深度作用域（嵌套键不遮蔽外层）、转义/引号感知容器配平、畸形输入与饱和计数。 |
 
 ---
 

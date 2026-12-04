@@ -155,6 +155,47 @@ void TestSynthesizedGetUserStatsResponse() {
     std::cout << "[PASS] TestSynthesizedGetUserStatsResponse\n";
 }
 
+void TestWalkerSpansAndMalformed() {
+    // field 1 varint 300, field 2 bytes "ab", field 3 fixed64, field 4 fixed32
+    std::vector<uint8_t> body = MakeMessage({{1, 300}});
+    const uint8_t payload[] = {'a', 'b'};
+    ProtoFields::AppendBytesField(body, 2, payload, sizeof(payload));
+    ProtoFields::AppendFixed64Field(body, 3, 0x1122334455667788ull);
+    ProtoFields::WriteVarint(body, (4u << 3) | ProtoFields::WireFixed32);
+    const uint8_t fixed32[] = {1, 2, 3, 4};
+    body.insert(body.end(), fixed32, fixed32 + 4);
+
+    ProtoFields::Walker walker(body.data(), static_cast<uint32_t>(body.size()));
+    ProtoFields::FieldSpan f;
+    OMNI_CHECK(walker.Next(f) && f.field == 1 && f.wire == ProtoFields::WireVarint && f.payloadSize == 300);
+    OMNI_CHECK(walker.Next(f) && f.field == 2 && f.wire == ProtoFields::WireLengthDelim && f.payloadSize == 2);
+    // payload points past the length varint, at the contents themselves
+    OMNI_CHECK(f.payload[0] == 'a' && f.payload[1] == 'b');
+    OMNI_CHECK(walker.Next(f) && f.field == 3 && f.wire == ProtoFields::WireFixed64 && f.payloadSize == 8);
+    uint64_t v64 = 0;
+    std::memcpy(&v64, f.payload, 8);
+    OMNI_CHECK(v64 == 0x1122334455667788ull);
+    OMNI_CHECK(walker.Next(f) && f.field == 4 && f.wire == ProtoFields::WireFixed32 && f.payloadSize == 4);
+    OMNI_CHECK(!walker.Next(f) && !walker.Malformed());
+
+    // Truncated varint payload: walk stops, Malformed() distinguishes it from clean end.
+    const uint8_t truncVarint[] = {0x08, 0x80};
+    ProtoFields::Walker w2(truncVarint, sizeof(truncVarint));
+    OMNI_CHECK(!w2.Next(f) && w2.Malformed());
+    // Overlong length-delimited payload.
+    const uint8_t overlong[] = {0x12, 0x7F, 0x01};
+    ProtoFields::Walker w3(overlong, sizeof(overlong));
+    OMNI_CHECK(!w3.Next(f) && w3.Malformed());
+    // Unknown wire type 3.
+    const uint8_t badWire[] = {0x0B};
+    ProtoFields::Walker w4(badWire, sizeof(badWire));
+    OMNI_CHECK(!w4.Next(f) && w4.Malformed());
+    // Null / empty buffers are clean, not malformed.
+    ProtoFields::Walker w5(nullptr, 0);
+    OMNI_CHECK(!w5.Next(f) && !w5.Malformed());
+    std::cout << "[PASS] TestWalkerSpansAndMalformed\n";
+}
+
 } // namespace
 
 int main() {
@@ -166,6 +207,7 @@ int main() {
     TestWithoutFields();
     TestMalformedInputSafe();
     TestSynthesizedGetUserStatsResponse();
+    TestWalkerSpansAndMalformed();
     std::cout << "All StatsProtoTests Passed!\n";
     return 0;
 }

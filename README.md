@@ -53,8 +53,9 @@ cmake --build build -j
 ```bash
 ctest --test-dir build --output-on-failure -C Release
 ```
-测试套件覆盖：`PlatformTests`、`HttpTransportTests`、`IpcMetadataTests`、`ScriptManagerTests`、`CloudSaveTests`、
-`PackagingIntegrationTests`、`DepotKeyTests`、`PicsTokenTests`、`StatsProtoTests`（共 9 个完整测试套件，
+测试套件覆盖：`PlatformTests`、`HttpTransportTests`、`IpcMetadataTests`、`ScriptManagerTests`、`SteamApiMetadataTests`、
+`CloudSaveTests`、`PackagingIntegrationTests`、`DepotKeyTests`、`PicsTokenTests`、`StatsProtoTests`、`HookStatusTests`、
+`NetPacketWireTests`、`StatsCacheTests`、`JsonFieldTests`（共 14 个完整测试套件，
 详见 [docs/TESTING.md](docs/TESTING.md)）。
 
 提交前请运行质检工具（include 完整性 + 括号配平 + clang-format 自动修复）：

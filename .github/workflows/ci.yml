@@ -99,6 +99,8 @@ jobs:
             EXTRA_ARGS="-DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache"
           fi
           cmake -B build ${{ matrix.cmake_args }} $EXTRA_ARGS -DBUILD_TESTS=ON
+      - name: Code quality gate (includes / balance / CMake coverage)
+        run: python tools/check_code.py
       - name: Build OmniSteam
         run: |
           if [ "${{ runner.os }}" = "Linux" ]; then

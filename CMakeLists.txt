@@ -518,6 +518,11 @@ if(BUILD_TESTS)
     add_executable(test_stats_cache tests/test_stats_cache.cpp src/Utils/Metadata/StatsClient.cpp src/Utils/Config/Config.cpp src/Utils/Config/LuaConfig.cpp)
     target_link_libraries(test_stats_cache PRIVATE OmniPlatform tomlplusplus::tomlplusplus ${LUA_LIB_TARGET})
     add_test(NAME StatsCacheTests COMMAND test_stats_cache)
+
+    # 12. Shared JSON field extraction (depth scoping, escapes, malformed input)
+    add_executable(test_json_field tests/test_json_field.cpp)
+    target_link_libraries(test_json_field PRIVATE OmniPlatform)
+    add_test(NAME JsonFieldTests COMMAND test_json_field)
 endif()
 
 # ---------------------------------------------------------------------------
