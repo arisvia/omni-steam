@@ -99,13 +99,10 @@ std::string NormalizeFunctionName(const std::string& name) {
     if (name == "BGetCallback" || name == "GetCallback") {
         return "BGetCallback";
     }
-    // derive publishes the CUserAppInfo vtable-slot anchor under
-    // GetAppDataFromAppInfo while the runtime hook queries GetOrAddAppData.
-    // Semantic identity is gated by tools/verify_appdata_alias.py (static
-    // shape probe) plus the real-machine hook-smoke jobs before release.
-    if (name == "GetAppDataFromAppInfo" || name == "GetOrAddAppData") {
-        return "GetOrAddAppData";
-    }
+    // CUserAppInfo::GetAppDataFromAppInfo has a different calling convention:
+    // (this, appId, appInfoKey, bool*) rather than GetOrAddAppData's boolean
+    // third argument. Never alias an old signature to this hook: the client
+    // dereferences the truncated bool as a string pointer and crashes.
     return name;
 }
 
@@ -179,11 +176,13 @@ std::string CurrentCachePath() {
     return CachePathFor(ResolveModule(GetTargetModuleName()), ResolveModule(GetUiModuleName()));
 }
 
-// Binary cache structure v2:
+// Binary cache structure v3:
 //   Magic(4) + Version(4) + EntryCount(4)
 //   Entry := NameLen(2) + Name + ModuleLen(2) + ModuleName + RVA(8)
 constexpr uint32_t kPatternCacheMagic = 0x50544348; // "PTCH"
-constexpr uint32_t kPatternCacheVersion = 2;
+// v2 may contain the unsafe GetAppDataFromAppInfo -> GetOrAddAppData alias.
+// Invalidate the complete cache instead of partially trusting a mixed pair.
+constexpr uint32_t kPatternCacheVersion = 3;
 
 bool LoadRvaCache(const std::string& cachePath) {
     if (cachePath.empty() || !fs::exists(cachePath)) {
@@ -471,6 +470,7 @@ const SymbolTarget kSymbolTargets[] = {
     {"CheckAppOwnership", {"checkappownership"}},
     {"ConfigStore_GetBinary", {"configstore", "getbinary", "loaddepotdecryptionkey"}},
     {"GetPackageInfo", {"getpackageinfo"}},
+    {"GetOrAddAppData", {"getoraddappdata"}},
     {"MarkLicenseAsChanged", {"marklicenseaschanged"}},
     {"ProcessPendingLicenseUpdates", {"processpendinglicenseupdates"}},
     {"BBuildAndAsyncSendFrame", {"bbuildandasyncsendframe"}},

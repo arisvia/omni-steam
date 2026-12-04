@@ -46,13 +46,8 @@ std::thread g_acceptThread;
 SOCKET g_listenSocket = INVALID_SOCKET;
 
 size_t FindHeaderValue(const std::string& headers, const char* name) {
-    std::string lowered = headers;
-    std::transform(lowered.begin(), lowered.end(), lowered.begin(),
-                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    std::string needle = std::string(name);
-    std::transform(needle.begin(), needle.end(), needle.begin(),
-                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    needle += ':';
+    const std::string lowered = OmniPlatform::Encoding::ToLower(headers);
+    const std::string needle = OmniPlatform::Encoding::ToLower(name) + ":";
     size_t pos = lowered.find(needle);
     return pos == std::string::npos ? std::string::npos : pos + needle.length();
 }
@@ -142,24 +137,18 @@ void HandleClient(SOCKET clientSocket) {
     std::string request;
     RequestReadStatus readStatus = ReadFullRequest(clientSocket, request);
     if (readStatus == RequestReadStatus::TooLarge) {
-        static const std::string kTooLargeBody = "{\"success\":false,\"message\":\"Payload Too Large\"}";
-        std::string response = "HTTP/1.1 413 Payload Too Large\r\nContent-Type: application/json; charset=utf-8\r\n"
-                               "Content-Length: " +
-                               std::to_string(kTooLargeBody.size()) +
-                               "\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n" + kTooLargeBody;
-        SendAll(clientSocket, response);
+        SendAll(clientSocket, ApiRouter::MakeHttpResponse(413, "application/json",
+                                                          "{\"success\":false,\"message\":\"Payload Too Large\"}"));
     } else if (readStatus == RequestReadStatus::Ok) {
         std::string response;
         try {
             response = ApiRouter::HandleRequest(request);
         } catch (const std::exception& e) {
             spdlog::error("WebServer: Request handler exception: {}", e.what());
-            response = "HTTP/1.1 500 Internal Server Error\r\nContent-Type: application/json; charset=utf-8\r\n"
-                       "Content-Length: 17\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n{\"success\":false}";
+            response = ApiRouter::MakeHttpResponse(500, "application/json", "{\"success\":false}");
         } catch (...) {
             spdlog::error("WebServer: Unknown request handler exception");
-            response = "HTTP/1.1 500 Internal Server Error\r\nContent-Type: application/json; charset=utf-8\r\n"
-                       "Content-Length: 17\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n{\"success\":false}";
+            response = ApiRouter::MakeHttpResponse(500, "application/json", "{\"success\":false}");
         }
         SendAll(clientSocket, response);
     }

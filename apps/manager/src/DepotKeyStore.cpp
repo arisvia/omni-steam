@@ -130,51 +130,65 @@ void ImportKeysFromConfigVdf() {
     }
 }
 
+// Downloads depotkeys.bin from the first responsive CDN mirror, validates
+// checksum + header, applies it and persists the cache. minCount gates the
+// background hot-reload (only strictly larger databases win); cold start
+// passes 0. Returns true when a valid remote database was seen (even if the
+// count gate rejected it), false when every mirror failed.
+// storeLockHeld: cold start runs under g_storeMutex already; the background
+// thread must take it around the record swap itself.
+bool FetchAndApplyRemoteKeys(size_t minCount, const std::string& targetCacheFile, bool storeLockHeld) {
+    const std::vector<std::string> remoteUrls = {
+        OmniEndpoints::GitHub::kDepotKeysJsDelivr, OmniEndpoints::GitHub::kDepotKeysFastly,
+        OmniEndpoints::GitHub::kDepotKeysGcore, OmniEndpoints::GitHub::kDepotKeysBin};
+
+    for (const auto& url : remoteUrls) {
+        auto resp = OmniPlatform::Http::Get(url, 6000);
+        if (resp.statusCode != 200 || resp.body.empty())
+            continue;
+        std::string rejection;
+        if (!VerifyDownloadChecksumIfPublished(url, resp.body, &rejection)) {
+            spdlog::warn("DepotKeyStore: Rejecting remote depot keys from {} ({})", url, rejection);
+            continue;
+        }
+        const uint8_t* rawData = reinterpret_cast<const uint8_t*>(resp.body.data());
+        if (!rawData || resp.body.size() < sizeof(DepotKeyHeader))
+            continue;
+        const auto* header = reinterpret_cast<const DepotKeyHeader*>(rawData);
+        if (header->magic != kOmkyMagic || header->version != kCurrentVersion)
+            continue;
+        if (header->count <= minCount) {
+            spdlog::debug("DepotKeyStore: Local cache ({} keys) is up-to-date with remote ({} keys)", minCount,
+                          header->count);
+            return true;
+        }
+        {
+            std::unique_lock<std::mutex> lock(g_storeMutex, std::defer_lock);
+            if (!storeLockHeld)
+                lock.lock();
+            if (!ParseBinaryContent(rawData, resp.body.size()))
+                return true;
+            ImportKeysFromConfigVdf(); // ParseBinaryContent resets g_records - re-apply local keys
+            spdlog::info("DepotKeyStore: Loaded {} depot keys from {}", g_records.size(), url);
+        }
+        try {
+            fs::create_directories(fs::path(targetCacheFile).parent_path());
+            std::ofstream cacheOut(targetCacheFile, std::ios::binary | std::ios::trunc);
+            if (cacheOut) {
+                cacheOut.write(resp.body.data(), static_cast<std::streamsize>(resp.body.size()));
+                spdlog::info("DepotKeyStore: Saved updated keys to cache ({})", targetCacheFile);
+            }
+        } catch (const std::exception& e) {
+            spdlog::warn("DepotKeyStore: Failed to write cache file: {}", e.what());
+        }
+        return true;
+    }
+    return false;
+}
+
 void TriggerAsyncBackgroundUpdate(size_t localCount, const std::string& targetCacheFile) {
     std::thread([localCount, targetCacheFile]() {
-        std::vector<std::string> remoteUrls = {
-            OmniEndpoints::GitHub::kDepotKeysJsDelivr, OmniEndpoints::GitHub::kDepotKeysFastly,
-            OmniEndpoints::GitHub::kDepotKeysGcore, OmniEndpoints::GitHub::kDepotKeysBin};
-
-        for (const auto& url : remoteUrls) {
-            auto resp = OmniPlatform::Http::Get(url, 6000);
-            if (resp.statusCode == 200 && !resp.body.empty()) {
-                std::string rejection;
-                if (!VerifyDownloadChecksumIfPublished(url, resp.body, &rejection)) {
-                    spdlog::warn("DepotKeyStore: Rejecting remote update from {} ({})", url, rejection);
-                    continue;
-                }
-                const uint8_t* rawData = reinterpret_cast<const uint8_t*>(resp.body.data());
-                if (rawData && resp.body.size() >= sizeof(DepotKeyHeader)) {
-                    const auto* header = reinterpret_cast<const DepotKeyHeader*>(rawData);
-                    if (header->magic == kOmkyMagic && header->version == kCurrentVersion) {
-                        if (header->count > localCount) {
-                            std::lock_guard<std::mutex> lock(g_storeMutex);
-                            if (ParseBinaryContent(rawData, resp.body.size())) {
-                                ImportKeysFromConfigVdf(); // ParseBinaryContent resets g_records - re-apply local keys
-                                spdlog::info(
-                                    "DepotKeyStore: Background update hot-reloaded {} depot keys (was {}) from {}",
-                                    g_records.size(), localCount, url);
-                                try {
-                                    fs::create_directories(fs::path(targetCacheFile).parent_path());
-                                    std::ofstream cacheOut(targetCacheFile, std::ios::binary | std::ios::trunc);
-                                    if (cacheOut) {
-                                        cacheOut.write(resp.body.data(), resp.body.size());
-                                        spdlog::info("DepotKeyStore: Saved background updated keys to cache ({})",
-                                                     targetCacheFile);
-                                    }
-                                } catch (...) {
-                                }
-                            }
-                        } else {
-                            spdlog::debug("DepotKeyStore: Local cache ({} keys) is up-to-date with remote ({} keys)",
-                                          localCount, header->count);
-                        }
-                        break;
-                    }
-                }
-            }
-        }
+        FetchAndApplyRemoteKeys(localCount, targetCacheFile, /*storeLockHeld=*/false);
     }).detach();
 }
 } // namespace
@@ -226,46 +240,8 @@ void DepotKeyStore::Initialize(const std::string& binFilePath) {
         return;
     }
 
-    // 3. Cold Start Fallback: Fetch from CDN mirrors
-    std::vector<std::string> remoteUrls = {
-        OmniEndpoints::GitHub::kDepotKeysJsDelivr, OmniEndpoints::GitHub::kDepotKeysFastly,
-        OmniEndpoints::GitHub::kDepotKeysGcore, OmniEndpoints::GitHub::kDepotKeysBin};
-
-    bool remoteUpdated = false;
-    for (const auto& url : remoteUrls) {
-        spdlog::info("DepotKeyStore: Checking remote depot keys from {}", url);
-        auto resp = OmniPlatform::Http::Get(url, 6000);
-        if (resp.statusCode == 200 && !resp.body.empty()) {
-            std::string rejection;
-            if (!VerifyDownloadChecksumIfPublished(url, resp.body, &rejection)) {
-                spdlog::warn("DepotKeyStore: Rejecting remote depot keys from {} ({})", url, rejection);
-                continue;
-            }
-            const uint8_t* rawData = reinterpret_cast<const uint8_t*>(resp.body.data());
-            if (rawData && resp.body.size() >= sizeof(DepotKeyHeader)) {
-                const auto* header = reinterpret_cast<const DepotKeyHeader*>(rawData);
-                if (header->magic == kOmkyMagic && header->version == kCurrentVersion) {
-                    if (ParseBinaryContent(rawData, resp.body.size())) {
-                        spdlog::info("DepotKeyStore: Downloaded depot keys ({} entries) from {}", g_records.size(),
-                                     url);
-                        try {
-                            fs::create_directories(fs::path(targetCacheFile).parent_path());
-                            std::ofstream cacheOut(targetCacheFile, std::ios::binary | std::ios::trunc);
-                            if (cacheOut) {
-                                cacheOut.write(resp.body.data(), resp.body.size());
-                                spdlog::info("DepotKeyStore: Saved updated keys to cache ({})", targetCacheFile);
-                            }
-                        } catch (const std::exception& e) {
-                            spdlog::warn("DepotKeyStore: Failed to write cache file: {}", e.what());
-                        }
-                    }
-                    remoteUpdated = true;
-                    break;
-                }
-            }
-        }
-    }
-
+    // 3. Cold Start Fallback: Fetch from CDN mirrors (accept any valid count).
+    const bool remoteUpdated = FetchAndApplyRemoteKeys(0, targetCacheFile, /*storeLockHeld=*/true);
     if (!remoteUpdated) {
         spdlog::warn("DepotKeyStore: No local cache found at {} and all remote CDN mirrors unreachable",
                      targetCacheFile);
@@ -361,12 +337,13 @@ std::unordered_map<uint32_t, std::string> DepotKeyStore::FindKeysForDepotIds(con
 std::unordered_map<uint32_t, std::string>
 DepotKeyStore::FindKeysForUnlock(uint32_t appId, const std::vector<uint32_t>& dlcAppIds,
                                  const std::vector<uint32_t>& officialDepotIds) {
-    // Base depots come from exact SteamCMD metadata when available; DLC depots
-    // live in their own app records, so always merge the DLC key blocks too.
-    auto result = officialDepotIds.empty() ? FindDepotKeysForApp(appId) : FindKeysForDepotIds(officialDepotIds);
-    auto dlcKeys = FindDepotKeysForApp(0, dlcAppIds);
-    result.insert(dlcKeys.begin(), dlcKeys.end());
-    return result;
+    // Exact metadata is the safe source: a DLC AppID is not necessarily a DepotID,
+    // and a numeric neighborhood can contain keys for an unrelated application.
+    // Keep the legacy fallback only for callers that have no official depot list.
+    if (!officialDepotIds.empty()) {
+        return FindKeysForDepotIds(officialDepotIds);
+    }
+    return FindDepotKeysForApp(appId, dlcAppIds);
 }
 
 } // namespace Manager

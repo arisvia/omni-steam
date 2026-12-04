@@ -13,12 +13,6 @@
     7
    ]
   ],
-  "GetAppDataFromAppInfo": [
-   [
-    ".?AVCUserAppInfo@@",
-    0
-   ]
-  ],
   "IPCProcessMessage": [
    [
     ".?AVCIPCServer@@",

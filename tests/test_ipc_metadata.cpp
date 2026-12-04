@@ -46,6 +46,24 @@ SchemaProbeInt = 0x3000
     OMNI_CHECK(PatternLoader::GetFunctionAddress("SchemaProbeScalar") == base + 0x2000);
     OMNI_CHECK(PatternLoader::GetFunctionAddress("SchemaProbeInt") == base + 0x3000);
 
+    // CUserAppInfo::GetAppDataFromAppInfo takes a string pointer in r8, not
+    // GetOrAddAppData's bool r8b. Reject the legacy alias instead of turning
+    // false/true into a pointer that Steam's memchr dereferences at 0x0/0x1.
+    const std::string badDoc = R"toml(
+binary_sha256 = "deadbeefdeadbeef"
+[functions]
+GetAppDataFromAppInfo = { rva = "0x4000", source = "derived:vtable-slot-transfer" }
+)toml";
+    OMNI_CHECK(PatternLoader::ApplySignatureDocumentText(badDoc, base, hash) == 1);
+    OMNI_CHECK(PatternLoader::GetFunctionAddress("GetOrAddAppData") == 0);
+    const std::string goodDoc = R"toml(
+binary_sha256 = "deadbeefdeadbeef"
+[functions]
+GetOrAddAppData = { rva = "0x5000", source = "derived:string-xref" }
+)toml";
+    OMNI_CHECK(PatternLoader::ApplySignatureDocumentText(goodDoc, base, hash) == 1);
+    OMNI_CHECK(PatternLoader::GetFunctionAddress("GetOrAddAppData") == base + 0x5000);
+
     // Fail-closed: a document for another binary must apply nothing.
     OMNI_CHECK(PatternLoader::ApplySignatureDocumentText(doc, base, "0123456789abcdef") == 0);
     std::cout << "[PASS] TestSignatureDocumentSchema\n";

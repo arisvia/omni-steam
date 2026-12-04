@@ -285,9 +285,7 @@ bool SavePathResolver::IsCloudSyncEnabled(uint32_t appId) {
                                     --depth;
                             }
                             std::string block = content.substr(pos, i - pos);
-                            std::string lowerBlock = block;
-                            std::transform(lowerBlock.begin(), lowerBlock.end(), lowerBlock.begin(),
-                                           [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+                            const std::string lowerBlock = OmniPlatform::Encoding::ToLower(block);
                             if (lowerBlock.find("\"cloudenabled\"\t\t\"0\"") != std::string::npos ||
                                 lowerBlock.find("\"cloudenabled\" \"0\"") != std::string::npos ||
                                 lowerBlock.find("\"cloudenabled\"\t\"0\"") != std::string::npos) {

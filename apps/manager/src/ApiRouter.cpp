@@ -17,6 +17,7 @@
 #include <cstdint>
 #include <iomanip>
 #include <regex>
+#include <set>
 #include <spdlog/spdlog.h>
 #include <sstream>
 #include <string>
@@ -32,25 +33,12 @@ namespace Manager {
 namespace {
 
 bool CheckSteamProcess(uint32_t* outPid = nullptr) {
-#if defined(OMNI_PLATFORM_WINDOWS)
-    auto pids = OmniPlatform::Process::FindProcessIdsByName("steam.exe");
-#elif defined(OMNI_PLATFORM_MACOS)
-    // The macOS host binary is steam_osx; the core's IsSteamHostProcess
-    // accepts the same name, so probing only "steam" reported a false offline.
-    auto pids = OmniPlatform::Process::FindProcessIdsByName("steam_osx");
-    if (pids.empty())
-        pids = OmniPlatform::Process::FindProcessIdsByName("steam");
-#else
-    auto pids = OmniPlatform::Process::FindProcessIdsByName("steam");
-#endif
-    if (pids.empty())
-        return false;
-    if (outPid)
-        *outPid = pids.front();
-    return true;
+    return SteamLauncher::IsSteamRunning(outPid);
 }
 
-std::string MakeHttpResponse(int statusCode, const std::string& contentType, const std::string& body) {
+} // namespace
+
+std::string ApiRouter::MakeHttpResponse(int statusCode, const std::string& contentType, const std::string& body) {
     std::ostringstream oss;
     std::string statusText;
     switch (statusCode) {
@@ -85,26 +73,92 @@ std::string MakeHttpResponse(int statusCode, const std::string& contentType, con
     return oss.str();
 }
 
+namespace {
+
+// Local shorthand for the member serializer above.
+std::string MakeHttpResponse(int statusCode, const std::string& contentType, const std::string& body) {
+    return ApiRouter::MakeHttpResponse(statusCode, contentType, body);
+}
+
 bool ParseUint32Safe(const std::string& text, uint32_t& out) {
-    if (text.empty())
+    // Strict all-digits parse: std::stoul accepted signs/whitespace and its
+    // overflow behaviour differed between 32-bit and 64-bit unsigned long
+    // ("-1" passed on Windows, failed on Linux). IDs are never negative.
+    if (text.empty() || text.size() > 10)
         return false;
-    try {
-        unsigned long value = std::stoul(text);
-        if (value > 0xFFFFFFFFul)
+    uint64_t value = 0;
+    for (char c : text) {
+        if (c < '0' || c > '9')
             return false;
-        out = static_cast<uint32_t>(value);
-        return true;
-    } catch (...) {
-        return false;
+        value = value * 10 + static_cast<uint64_t>(c - '0');
+        if (value > 0xFFFFFFFFull)
+            return false;
     }
+    out = static_cast<uint32_t>(value);
+    return true;
+}
+
+// Raw value of a "?key=value" query parameter (first occurrence, URL-encoded
+// as received; callers decode). "" when absent. Stops at '&', space or CRLF.
+std::string GetQueryParam(const std::string& request, const std::string& key) {
+    const std::string needle = key + "=";
+    const size_t pos = request.find(needle);
+    if (pos == std::string::npos)
+        return "";
+    const size_t start = pos + needle.size();
+    const size_t end = request.find_first_of(" &\r\n", start);
+    return request.substr(start, (end == std::string::npos ? request.size() : end) - start);
+}
+
+uint32_t GetQueryParamUint32(const std::string& request, const std::string& key) {
+    uint32_t value = 0;
+    ParseUint32Safe(GetQueryParam(request, key), value);
+    return value;
+}
+
+// Request body (everything past the header/body CRLF separator). "" when the
+// separator is absent, matching every historical handler's guard.
+std::string GetRequestBody(const std::string& request) {
+    const size_t bodyPos = request.find("\r\n\r\n");
+    return bodyPos == std::string::npos ? "" : request.substr(bodyPos + 4);
+}
+
+std::string MakeSuccessResponse(bool ok) {
+    return MakeHttpResponse(200, "application/json", ok ? "{\"success\":true}" : "{\"success\":false}");
+}
+
+// appId from a JSON request body ({"appId": N}); 0 when absent/malformed.
+uint32_t GetBodyAppId(const std::string& body) {
+    static const std::regex idRegex("\"appId\"\\s*:\\s*(\\d+)");
+    std::smatch m;
+    uint32_t appId = 0;
+    if (std::regex_search(body, m, idRegex))
+        ParseUint32Safe(m[1].str(), appId);
+    return appId;
+}
+
+// WebDAV settings from the persisted config, with the default remote root
+// fallback shared by every cloud handler.
+WebDavConfig WebDavConfigFromStore() {
+    return WebDavConfigFromDto(ConfigManager::ReadConfig());
+}
+
+// Shared backup/restore handler shape: appId body -> stored WebDAV config ->
+// operation -> success/message JSON.
+template <typename Op>
+std::string HandleCloudOperation(const std::string& request, Op op, const char* okMsg, const char* failMsg) {
+    const uint32_t appId = GetBodyAppId(GetRequestBody(request));
+    const bool success = op(appId, WebDavConfigFromStore());
+    std::ostringstream json;
+    json << "{\"success\":" << (success ? "true" : "false") << ",\"message\":\"" << (success ? okMsg : failMsg)
+         << "\"}";
+    return MakeHttpResponse(200, "application/json", json.str());
 }
 
 constexpr const char* kKeepPasswordMarker = "__OMNI_KEEP__";
 
 std::string ToLowerCopy(std::string value) {
-    std::transform(value.begin(), value.end(), value.begin(),
-                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    return value;
+    return OmniPlatform::Encoding::ToLower(value);
 }
 
 // Extracts a request header value (first occurrence, case-insensitive name).
@@ -330,18 +384,17 @@ std::string ApiRouter::HandleRequest(const std::string& request) {
 
     // 3. /api/appdetails - App & DLC Details
     if (request.rfind("GET /api/appdetails?", 0) == 0) {
-        size_t idPos = request.find("appId=");
-        uint32_t appId = 0;
-        if (idPos != std::string::npos) {
-            size_t endPos = request.find_first_of(" &\r\n", idPos);
-            std::string idStr = request.substr(idPos + 6, endPos - (idPos + 6));
-            try {
-                appId = static_cast<uint32_t>(std::stoul(idStr));
-            } catch (...) {
-            }
-        }
+        const uint32_t appId = GetQueryParamUint32(request, "appId");
 
         auto details = SteamApi::GetAppDetails(appId);
+        for (auto& dlc : details.dlcList) {
+            if (dlc.name.rfind("DLC ", 0) == 0) {
+                const std::string picsName = SteamApi::GetPicsAppName(dlc.dlcId);
+                if (!picsName.empty()) {
+                    dlc.name = picsName;
+                }
+            }
+        }
         std::ostringstream json;
         json << "{"
              << "\"appId\":" << appId << ","
@@ -349,10 +402,15 @@ std::string ApiRouter::HandleRequest(const std::string& request) {
              << "\"type\":\"" << OmniPlatform::Encoding::EscapeJson(details.type) << "\","
              << "\"headerImage\":\"" << OmniPlatform::Encoding::EscapeJson(details.headerImage) << "\","
              << "\"description\":\"" << OmniPlatform::Encoding::EscapeJson(details.description) << "\","
+             << "\"storeAvailable\":" << (details.storeAvailable ? "true" : "false") << ","
+             << "\"retired\":" << (details.retired ? "true" : "false") << ","
+             << "\"hasPics\":" << (details.hasPics ? "true" : "false") << ","
              << "\"dlcList\":[";
         for (size_t i = 0; i < details.dlcList.size(); ++i) {
             json << "{\"dlcId\":" << details.dlcList[i].dlcId << ",\"name\":\""
-                 << OmniPlatform::Encoding::EscapeJson(details.dlcList[i].name) << "\"}";
+                 << OmniPlatform::Encoding::EscapeJson(details.dlcList[i].name) << "\",\"source\":\""
+                 << OmniPlatform::Encoding::EscapeJson(details.dlcList[i].source)
+                 << "\",\"availableOnStore\":" << (details.dlcList[i].availableOnStore ? "true" : "false") << "}";
             if (i + 1 < details.dlcList.size())
                 json << ",";
         }
@@ -362,10 +420,9 @@ std::string ApiRouter::HandleRequest(const std::string& request) {
 
     // 4. /api/core/install & /api/core/uninstall
     if (request.rfind("POST /api/core/install", 0) == 0) {
-        size_t bodyPos = request.find("\r\n\r\n");
+        std::string body = GetRequestBody(request);
         std::string channel = "release";
-        if (bodyPos != std::string::npos) {
-            std::string body = request.substr(bodyPos + 4);
+        if (!body.empty()) {
             if (body.find("\"nightly\"") != std::string::npos) {
                 channel = "nightly";
             }
@@ -379,7 +436,7 @@ std::string ApiRouter::HandleRequest(const std::string& request) {
 
     if (request.rfind("POST /api/core/uninstall", 0) == 0) {
         bool ok = CoreInstaller::UninstallCore();
-        return MakeHttpResponse(200, "application/json", ok ? "{\"success\":true}" : "{\"success\":false}");
+        return MakeSuccessResponse(ok);
     }
 
     // 4b. /api/steam/launch - start Steam with platform injection active
@@ -393,8 +450,7 @@ std::string ApiRouter::HandleRequest(const std::string& request) {
 
     // 5. /api/denuvo/upload - Denuvo Tickets
     if (request.rfind("POST /api/denuvo/upload", 0) == 0) {
-        size_t bodyPos = request.find("\r\n\r\n");
-        std::string payload = (bodyPos != std::string::npos) ? request.substr(bodyPos + 4) : "";
+        std::string payload = GetRequestBody(request);
 
         std::string filename = "";
         size_t fnPos = request.find("X-Filename:");
@@ -426,22 +482,10 @@ std::string ApiRouter::HandleRequest(const std::string& request) {
 
     // 6. /api/search - Store Search
     if (request.rfind("GET /api/search?", 0) == 0) {
-        size_t qPos = request.find("q=");
-        std::string q = "";
-        if (qPos != std::string::npos) {
-            size_t endPos = request.find_first_of(" &\r\n", qPos);
-            q = request.substr(qPos + 2, endPos - (qPos + 2));
-        }
-
-        std::string cc = "US";
-        size_t ccPos = request.find("cc=");
-        if (ccPos != std::string::npos) {
-            size_t endPos = request.find_first_of(" &\r\n", ccPos);
-            std::string rawCc = request.substr(ccPos + 3, endPos - (ccPos + 3));
-            if (!rawCc.empty()) {
-                cc = rawCc;
-            }
-        }
+        const std::string q = GetQueryParam(request, "q");
+        std::string cc = GetQueryParam(request, "cc");
+        if (cc.empty())
+            cc = "US";
 
         std::string decodedQ = OmniPlatform::Encoding::UrlDecode(q);
         auto results = SteamApi::SearchStore(decodedQ, "schinese", cc);
@@ -479,11 +523,10 @@ std::string ApiRouter::HandleRequest(const std::string& request) {
 
     // 8. /api/unlock - Unlock Game & Match Keys
     if (request.rfind("POST /api/unlock", 0) == 0) {
-        size_t bodyPos = request.find("\r\n\r\n");
+        std::string body = GetRequestBody(request);
         uint32_t appId = 0;
         size_t dlcCount = 0;
-        if (bodyPos != std::string::npos) {
-            std::string body = request.substr(bodyPos + 4);
+        if (!body.empty()) {
             std::regex idRegex("\"appId\"\\s*:\\s*(\\d+)");
             std::smatch m;
             if (std::regex_search(body, m, idRegex)) {
@@ -497,15 +540,24 @@ std::string ApiRouter::HandleRequest(const std::string& request) {
                     spec.dlcAppIds = details.dlcAppIds;
                     dlcCount = spec.dlcAppIds.size();
 
-                    // Resolve base depots and DLC-owned depots in one pass.
-                    auto officialDepots = SteamApi::GetAppDepots(appId);
                     std::vector<uint32_t> targetDepotIds;
-                    for (const auto& d : officialDepots) {
-                        if (!d.isShared) {
-                            targetDepotIds.push_back(d.depotId);
+                    auto appendOwnedDepots = [&targetDepotIds, &spec, appId](uint32_t ownerAppId) {
+                        std::set<uint32_t> uniqueDepots;
+                        for (const auto& d : SteamApi::GetAppDepots(ownerAppId)) {
+                            if (!d.isShared && uniqueDepots.insert(d.depotId).second) {
+                                targetDepotIds.push_back(d.depotId);
+                                uint32_t dlcOwner = d.dlcAppId != 0 ? d.dlcAppId : ownerAppId;
+                                if (dlcOwner != appId) {
+                                    spec.depotOwners[d.depotId] = dlcOwner;
+                                }
+                            }
                         }
+                    };
+                    appendOwnedDepots(appId);
+                    for (uint32_t dlcAppId : details.dlcAppIds) {
+                        appendOwnedDepots(dlcAppId);
                     }
-                    auto matchedKeys = DepotKeyStore::FindKeysForUnlock(appId, details.dlcAppIds, targetDepotIds);
+                    auto matchedKeys = DepotKeyStore::FindKeysForUnlock(appId, {}, targetDepotIds);
 
                     for (const auto& [depotId, keyHex] : matchedKeys) {
                         if (depotId == appId) {
@@ -524,10 +576,9 @@ std::string ApiRouter::HandleRequest(const std::string& request) {
 
     // 9. /api/toggle & /api/delete
     if (request.rfind("POST /api/toggle", 0) == 0) {
-        size_t bodyPos = request.find("\r\n\r\n");
+        std::string body = GetRequestBody(request);
         bool ok = false;
-        if (bodyPos != std::string::npos) {
-            std::string body = request.substr(bodyPos + 4);
+        if (!body.empty()) {
             std::regex pathRegex("\"filePath\"\\s*:\\s*\"([^\"]+)\"");
             std::regex enableRegex("\"enable\"\\s*:\\s*(true|false)");
             std::smatch mPath, mEnable;
@@ -537,14 +588,13 @@ std::string ApiRouter::HandleRequest(const std::string& request) {
                 ok = ScriptManager::ToggleScript(path, enable);
             }
         }
-        return MakeHttpResponse(200, "application/json", ok ? "{\"success\":true}" : "{\"success\":false}");
+        return MakeSuccessResponse(ok);
     }
 
     if (request.rfind("POST /api/delete", 0) == 0) {
-        size_t bodyPos = request.find("\r\n\r\n");
+        std::string body = GetRequestBody(request);
         bool ok = false;
-        if (bodyPos != std::string::npos) {
-            std::string body = request.substr(bodyPos + 4);
+        if (!body.empty()) {
             std::regex pathRegex("\"filePath\"\\s*:\\s*\"([^\"]+)\"");
             std::smatch mPath;
             if (std::regex_search(body, mPath, pathRegex)) {
@@ -552,7 +602,7 @@ std::string ApiRouter::HandleRequest(const std::string& request) {
                 ok = ScriptManager::DeleteScript(path);
             }
         }
-        return MakeHttpResponse(200, "application/json", ok ? "{\"success\":true}" : "{\"success\":false}");
+        return MakeSuccessResponse(ok);
     }
 
     // 10. /api/cloud/* - WebDAV Cloud Save Endpoints
@@ -571,10 +621,9 @@ std::string ApiRouter::HandleRequest(const std::string& request) {
     }
 
     if (request.rfind("POST /api/cloud/config", 0) == 0) {
-        size_t bodyPos = request.find("\r\n\r\n");
+        std::string body = GetRequestBody(request);
         bool ok = false;
-        if (bodyPos != std::string::npos) {
-            std::string body = request.substr(bodyPos + 4);
+        if (!body.empty()) {
             auto cfg = ConfigManager::ReadConfig();
 
             std::regex enabledRegex("\"enabled\"\\s*:\\s*(true|false)");
@@ -613,14 +662,13 @@ std::string ApiRouter::HandleRequest(const std::string& request) {
 
             ok = ConfigManager::SaveConfig(cfg);
         }
-        return MakeHttpResponse(200, "application/json", ok ? "{\"success\":true}" : "{\"success\":false}");
+        return MakeSuccessResponse(ok);
     }
 
     if (request.rfind("POST /api/cloud/test", 0) == 0) {
-        size_t bodyPos = request.find("\r\n\r\n");
+        std::string body = GetRequestBody(request);
         WebDavConfig webdav;
-        if (bodyPos != std::string::npos) {
-            std::string body = request.substr(bodyPos + 4);
+        if (!body.empty()) {
             std::regex urlRegex("\"serverUrl\"\\s*:\\s*\"([^\"]*)\"");
             std::regex userRegex("\"username\"\\s*:\\s*\"([^\"]*)\"");
             std::regex passRegex("\"password\"\\s*:\\s*\"([^\"]*)\"");
@@ -635,14 +683,8 @@ std::string ApiRouter::HandleRequest(const std::string& request) {
             if (std::regex_search(body, m, rootRegex))
                 webdav.remoteRootPath = m[1].str();
         }
-        if (webdav.serverUrl.empty()) {
-            auto cfg = ConfigManager::ReadConfig();
-            webdav.serverUrl = cfg.webdavServerUrl;
-            webdav.username = cfg.webdavUsername;
-            webdav.password = cfg.webdavPassword;
-            webdav.remoteRootPath =
-                cfg.webdavRemoteRoot.empty() ? OmniEndpoints::CloudSave::kDefaultRemoteRoot : cfg.webdavRemoteRoot;
-        }
+        if (webdav.serverUrl.empty())
+            webdav = WebDavConfigFromStore();
         if (!IsValidWebDavUrl(webdav.serverUrl)) {
             return MakeHttpResponse(400, "application/json",
                                     "{\"success\":false,\"statusCode\":0,\"message\":\"Invalid WebDAV server URL\"}");
@@ -659,62 +701,18 @@ std::string ApiRouter::HandleRequest(const std::string& request) {
     }
 
     if (request.rfind("POST /api/cloud/backup", 0) == 0) {
-        size_t bodyPos = request.find("\r\n\r\n");
-        uint32_t appId = 0;
-        if (bodyPos != std::string::npos) {
-            std::string body = request.substr(bodyPos + 4);
-            std::regex idRegex("\"appId\"\\s*:\\s*(\\d+)");
-            std::smatch m;
-            if (std::regex_search(body, m, idRegex)) {
-                ParseUint32Safe(m[1].str(), appId);
-            }
-        }
-        auto cfg = ConfigManager::ReadConfig();
-        WebDavConfig webdav;
-        webdav.serverUrl = cfg.webdavServerUrl;
-        webdav.username = cfg.webdavUsername;
-        webdav.password = cfg.webdavPassword;
-        webdav.remoteRootPath =
-            cfg.webdavRemoteRoot.empty() ? OmniEndpoints::CloudSave::kDefaultRemoteRoot : cfg.webdavRemoteRoot;
-        bool success = CloudSaveManager::BackupAppSaves(appId, webdav);
-        std::ostringstream json;
-        json << "{\"success\":" << (success ? "true" : "false") << ",\"message\":\""
-             << (success ? "Backup completed" : "No save files found or WebDAV connection failed") << "\"}";
-        return MakeHttpResponse(200, "application/json", json.str());
+        return HandleCloudOperation(request, CloudSaveManager::BackupAppSaves, "Backup completed",
+                                    "No save files found or WebDAV connection failed");
     }
 
     if (request.rfind("POST /api/cloud/restore", 0) == 0) {
-        size_t bodyPos = request.find("\r\n\r\n");
-        uint32_t appId = 0;
-        if (bodyPos != std::string::npos) {
-            std::string body = request.substr(bodyPos + 4);
-            std::regex idRegex("\"appId\"\\s*:\\s*(\\d+)");
-            std::smatch m;
-            if (std::regex_search(body, m, idRegex)) {
-                ParseUint32Safe(m[1].str(), appId);
-            }
-        }
-        auto cfg = ConfigManager::ReadConfig();
-        WebDavConfig webdav;
-        webdav.serverUrl = cfg.webdavServerUrl;
-        webdav.username = cfg.webdavUsername;
-        webdav.password = cfg.webdavPassword;
-        webdav.remoteRootPath =
-            cfg.webdavRemoteRoot.empty() ? OmniEndpoints::CloudSave::kDefaultRemoteRoot : cfg.webdavRemoteRoot;
-        bool success = CloudSaveManager::RestoreAppSaves(appId, webdav);
-        std::ostringstream json;
-        json << "{\"success\":" << (success ? "true" : "false") << ",\"message\":\""
-             << (success ? "Restore completed" : "No remote backups found or WebDAV connection failed") << "\"}";
-        return MakeHttpResponse(200, "application/json", json.str());
+        return HandleCloudOperation(
+            request,
+            [](uint32_t appId, const WebDavConfig& cfg) { return CloudSaveManager::RestoreAppSaves(appId, cfg); },
+            "Restore completed", "No remote backups found or WebDAV connection failed");
     }
     if (request.rfind("GET /api/cloud/status", 0) == 0) {
-        size_t qPos = request.find("appid=");
-        uint32_t appId = 0;
-        if (qPos != std::string::npos) {
-            size_t endPos = request.find_first_of(" &\r\n", qPos);
-            std::string idStr = request.substr(qPos + 6, endPos - (qPos + 6));
-            ParseUint32Safe(idStr, appId);
-        }
+        const uint32_t appId = GetQueryParamUint32(request, "appid");
 
         std::ostringstream json;
         if (appId != 0) {

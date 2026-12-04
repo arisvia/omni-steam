@@ -1,4 +1,6 @@
 #pragma once
+#include "WebDavClient.h"
+
 #include <string>
 #include <vector>
 
@@ -31,5 +33,10 @@ public:
     static bool SaveConfig(const ConfigDto& dto);
     static bool MigrateLuaFiles(const std::string& oldDir, const std::string& newDir);
 };
+
+// WebDAV transport settings from a persisted config, applying the default
+// remote-root fallback. Shared by the API cloud handlers and the CLI verbs.
+// (DaemonService intentionally keeps the raw root without fallback.)
+WebDavConfig WebDavConfigFromDto(const ConfigDto& dto);
 
 } // namespace Manager

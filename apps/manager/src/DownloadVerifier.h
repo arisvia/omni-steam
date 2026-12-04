@@ -33,13 +33,11 @@ inline bool VerifyDownloadChecksumIfPublished(const std::string& url, const std:
         spdlog::debug("DownloadVerifier: Malformed checksum sidecar for {}, skipping verification", url);
         return true;
     }
-    std::transform(expected.begin(), expected.end(), expected.begin(),
-                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    expected = OmniPlatform::Encoding::ToLower(expected);
 
     std::vector<uint8_t> bytes(payload.begin(), payload.end());
-    std::string actual = OmniPlatform::Hash::Sha256(bytes);
-    std::transform(actual.begin(), actual.end(), actual.begin(),
-                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    // Hash::Sha256 returns lowercase hex on every platform backend.
+    const std::string actual = OmniPlatform::Hash::Sha256(bytes);
 
     if (actual == expected)
         return true;

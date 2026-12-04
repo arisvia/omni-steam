@@ -473,6 +473,12 @@ if(BUILD_TESTS)
     target_link_libraries(test_script_manager PRIVATE OmniPlatform)
     add_test(NAME ScriptManagerTests COMMAND test_script_manager)
 
+    # 3b. Store + public PICS metadata merge (offline fixtures; pre-order and retired DLC)
+    add_executable(test_steam_api tests/test_steam_api.cpp apps/manager/src/SteamApi.cpp)
+    target_include_directories(test_steam_api PRIVATE apps/manager/src)
+    target_link_libraries(test_steam_api PRIVATE OmniPlatform spdlog::spdlog_header_only)
+    add_test(NAME SteamApiMetadataTests COMMAND test_steam_api)
+
     # 4. Cloud Save & WebDAV Synchronization Engine
     add_executable(test_cloud_save tests/test_cloud_save.cpp apps/manager/src/SavePathResolver.cpp apps/manager/src/WebDavClient.cpp apps/manager/src/CloudSaveManager.cpp)
     target_include_directories(test_cloud_save PRIVATE apps/manager/src)

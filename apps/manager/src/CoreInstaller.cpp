@@ -7,12 +7,12 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
-#include <regex>
 #include <spdlog/spdlog.h>
 #include <string>
 #include <utility>
 #include <vector>
 
+#include "OmniPlatform/JsonField.h"
 #include "OmniPlatform/OmniBuildInfo.h"
 #include "OmniPlatform/OmniEndpoints.h"
 #include "OmniPlatform/OmniPlatform.h"
@@ -21,93 +21,6 @@ namespace fs = std::filesystem;
 
 namespace Manager {
 namespace {
-std::string ReadFileToString(const std::string& path) {
-    if (!fs::exists(path))
-        return "";
-    std::ifstream in(path);
-    if (!in)
-        return "";
-    return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-}
-
-std::string ExtractJsonValue(const std::string& json, const std::string& key) {
-    std::regex re("\"" + key + "\"\\s*:\\s*\"([^\"]*)\"");
-    std::smatch m;
-    if (std::regex_search(json, m, re) && m.size() > 1) {
-        return m[1].str();
-    }
-    return "";
-}
-
-uint64_t ExtractJsonUint(const std::string& json, const std::string& key) {
-    std::regex re("\"" + key + "\"\\s*:\\s*(\\d+)");
-    std::smatch m;
-    if (std::regex_search(json, m, re) && m.size() > 1) {
-        try {
-            return std::stoull(m[1].str());
-        } catch (...) {
-        }
-    }
-    return 0;
-}
-
-bool ExtractJsonBool(const std::string& json, const std::string& key) {
-    std::regex re("\"" + key + "\"\\s*:\\s*(true|false)");
-    std::smatch m;
-    if (std::regex_search(json, m, re) && m.size() > 1) {
-        return m[1].str() == "true";
-    }
-    return false;
-}
-
-// Enumerates every "key": true|false pair inside a named JSON object; the
-// single-key regex helpers above cannot discover dynamic hook names.
-std::vector<std::pair<std::string, bool>> ExtractJsonBoolMap(const std::string& json, const std::string& objectKey) {
-    std::vector<std::pair<std::string, bool>> out;
-    std::regex objRe("\"" + objectKey + "\"\\s*:\\s*\\{([^}]*)\\}");
-    std::smatch om;
-    if (!std::regex_search(json, om, objRe) || om.size() < 2)
-        return out;
-    const std::string body = om[1].str();
-    std::regex kvRe("\"([^\"]+)\"\\s*:\\s*(true|false)");
-    for (std::sregex_iterator it(body.begin(), body.end(), kvRe), end; it != end; ++it) {
-        out.emplace_back((*it)[1].str(), (*it)[2].str() == "true");
-    }
-    return out;
-}
-
-std::vector<std::pair<std::string, std::string>> ExtractJsonStringMap(const std::string& json,
-                                                                      const std::string& objectKey) {
-    std::vector<std::pair<std::string, std::string>> out;
-    std::regex objRe("\"" + objectKey + "\"\\s*:\\s*\\{([^}]*)\\}");
-    std::smatch om;
-    if (!std::regex_search(json, om, objRe) || om.size() < 2)
-        return out;
-    const std::string body = om[1].str();
-    std::regex kvRe("\"([^\"]+)\"\\s*:\\s*\"([^\"]*)\"");
-    for (std::sregex_iterator it(body.begin(), body.end(), kvRe), end; it != end; ++it) {
-        out.emplace_back((*it)[1].str(), (*it)[2].str());
-    }
-    return out;
-}
-
-// Numeric sibling of ExtractJsonBoolMap: the core publishes its layout-probe
-// counters as a flat name -> count object, and the Manager must hand them to
-// /api/status unmodified so smoke_status can check them through --url too.
-std::vector<std::pair<std::string, uint64_t>> ExtractJsonUintMap(const std::string& json,
-                                                                 const std::string& objectKey) {
-    std::vector<std::pair<std::string, uint64_t>> out;
-    std::regex objRe("\"" + objectKey + "\"\\s*:\\s*\\{([^}]*)\\}");
-    std::smatch om;
-    if (!std::regex_search(json, om, objRe) || om.size() < 2)
-        return out;
-    const std::string body = om[1].str();
-    std::regex kvRe("\"([^\"]+)\"\\s*:\\s*([0-9]+)");
-    for (std::sregex_iterator it(body.begin(), body.end(), kvRe), end; it != end; ++it) {
-        out.emplace_back((*it)[1].str(), std::strtoull((*it)[2].str().c_str(), nullptr, 10));
-    }
-    return out;
-}
 
 // Copies harvested signature TOMLs (tools/harvest_signatures.py output) from
 // a deployment sibling directory into the cache so PatternLoader can consume
@@ -171,21 +84,26 @@ CoreStatusInfo CoreInstaller::GetStatus() {
     std::string cacheDir = OmniPlatform::Paths::GetCacheDirectory();
     std::string statusJsonPath = (fs::path(cacheDir) / "core_status.json").generic_string();
     if (fs::exists(statusJsonPath)) {
-        std::string json = ReadFileToString(statusJsonPath);
+        std::ifstream in(statusJsonPath);
+        std::string json((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
         if (!json.empty()) {
-            info.active = ExtractJsonBool(json, "active");
-            info.livePid = static_cast<uint32_t>(ExtractJsonUint(json, "pid"));
-            info.installedVersion = ExtractJsonValue(json, "version");
-            info.installedCommit = ExtractJsonValue(json, "commit");
-            info.targetModule = ExtractJsonValue(json, "targetModule");
-            info.lastHeartbeat = ExtractJsonUint(json, "timestamp");
+            namespace Json = OmniPlatform::JsonField;
+            info.active = Json::GetBool(json, "active");
+            info.livePid = static_cast<uint32_t>(Json::GetUint(json, "pid"));
+            info.installedVersion = Json::GetString(json, "version");
+            info.installedCommit = Json::GetString(json, "commit");
+            info.targetModule = Json::GetString(json, "targetModule");
+            info.lastHeartbeat = Json::GetUint(json, "timestamp");
 
-            info.checkAppOwnershipHook = ExtractJsonBool(json, "CheckAppOwnership");
-            info.configStoreHook = ExtractJsonBool(json, "ConfigStore_GetBinary");
-            info.ipcHook = ExtractJsonBool(json, "IPCProcessMessage");
-            info.hooks = ExtractJsonBoolMap(json, "hooks");
-            info.anchors = ExtractJsonStringMap(json, "anchors");
-            info.layout = ExtractJsonUintMap(json, "layout");
+            // The core publishes the legacy hook flags inside "hooks" only
+            // (BuildCoreStatusJson); read them from that map, not the root.
+            const std::string hooks = Json::ObjectText(json, "hooks");
+            info.checkAppOwnershipHook = Json::GetBool(hooks, "CheckAppOwnership");
+            info.configStoreHook = Json::GetBool(hooks, "ConfigStore_GetBinary");
+            info.ipcHook = Json::GetBool(hooks, "IPCProcessMessage");
+            info.hooks = Json::GetBoolMap(json, "hooks");
+            info.anchors = Json::GetStringMap(json, "anchors");
+            info.layout = Json::GetUintMap(json, "layout");
         }
     }
 
@@ -219,7 +137,7 @@ std::string CoreInstaller::GetLatestRemoteVersion(const std::string& channel) {
     std::string apiUrl = OmniEndpoints::GitHub::kApiReleasesLatest;
     auto resp = OmniPlatform::Http::Get(apiUrl, 4000);
     if (resp.statusCode == 200 && !resp.body.empty()) {
-        std::string tag = ExtractJsonValue(resp.body, "tag_name");
+        std::string tag = OmniPlatform::JsonField::GetString(resp.body, "tag_name");
         if (!tag.empty()) {
             return tag;
         }

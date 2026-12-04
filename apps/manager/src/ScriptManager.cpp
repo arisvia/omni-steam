@@ -162,11 +162,14 @@ std::string ScriptManager::GenerateLuaScript(const UnlockGameSpec& spec) {
         oss << "addappid(" << spec.appId << ")\n\n";
     }
 
-    // 2. Extra Depot Keys for Main Game
+    // 2. Extra Depot Keys for Main Game. Depots carrying dlcappid belong to
+    // their DLC section, not to the base game, even when the base app record
+    // is the one that lists their manifests.
     std::set<uint32_t> dlcSet(spec.dlcAppIds.begin(), spec.dlcAppIds.end());
     bool hasGameDepots = false;
     for (const auto& [depotId, keyHex] : spec.depotKeys) {
-        if (depotId != spec.appId && dlcSet.find(depotId) == dlcSet.end() && !keyHex.empty()) {
+        bool dlcOwned = spec.depotOwners.count(depotId) != 0 || dlcSet.count(depotId) != 0;
+        if (depotId != spec.appId && !dlcOwned && !keyHex.empty()) {
             if (!hasGameDepots) {
                 oss << "-- Main Game Depots (Decryption Keys)\n";
                 hasGameDepots = true;
@@ -178,8 +181,10 @@ std::string ScriptManager::GenerateLuaScript(const UnlockGameSpec& spec) {
         oss << "\n";
     }
 
-    // 3. DLC App IDs (with their respective depot keys if available)
-    // Deduplicated: keyed line implies unlock - bare line only without key.
+    // 3. DLC App IDs (with their respective depot keys if available).
+    // A keyed line registers the same DLC AppID and supplies its key, so emit
+    // a bare line only when no key exists. Depot IDs that merely belong to a
+    // DLC are emitted separately and never replace the DLC registration.
     if (!spec.dlcAppIds.empty()) {
         oss << "-- Unlock All DLCs (" << spec.dlcAppIds.size() << " items)\n";
         for (uint32_t dlcId : spec.dlcAppIds) {
@@ -188,6 +193,13 @@ std::string ScriptManager::GenerateLuaScript(const UnlockGameSpec& spec) {
                 oss << "addappid(" << dlcId << ", 0, \"" << EscapeLuaString(it->second) << "\")\n";
             } else {
                 oss << "addappid(" << dlcId << ")\n";
+            }
+        }
+        for (const auto& [depotId, keyHex] : spec.depotKeys) {
+            auto owner = spec.depotOwners.find(depotId);
+            if (owner != spec.depotOwners.end() && depotId != owner->second && dlcSet.count(owner->second) &&
+                !keyHex.empty()) {
+                oss << "addappid(" << depotId << ", 0, \"" << EscapeLuaString(keyHex) << "\")\n";
             }
         }
         oss << "\n";

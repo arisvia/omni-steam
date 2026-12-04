@@ -959,7 +959,8 @@ const char* kRawIndexHtml = R"rawhtml(<!DOCTYPE html>
                 const data = await res.json();
 
                 document.getElementById('modalTitle').textContent = data.name || `App ${appId}`;
-                document.getElementById('modalDesc').textContent = data.description || '暂无简介';
+                document.getElementById('modalDesc').textContent = data.description ||
+                    (data.retired ? '该应用已被发布者下架；以下信息来自保留的公开元数据。' : '暂无简介');
                 document.getElementById('modalDlcCount').textContent = (data.dlcList ? data.dlcList.length : 0);
 
                 if (data.headerImage) {
@@ -973,7 +974,8 @@ const char* kRawIndexHtml = R"rawhtml(<!DOCTYPE html>
                     data.dlcList.forEach(dlc => {
                         const tag = document.createElement('div');
                         tag.className = 'dlc-chip';
-                        tag.innerHTML = `<span>${escapeHtml(dlc.name)}</span> <span class="version-chip" style="font-size:10px;">${dlc.dlcId}</span>`;
+                        const label = dlc.availableOnStore ? '' : ' · 预售/下架';
+                        tag.innerHTML = `<span>${escapeHtml(dlc.name)}${label}</span> <span class="version-chip" style="font-size:10px;">${dlc.dlcId}</span>`;
                         dlcContainer.appendChild(tag);
                     });
                 } else {

@@ -14,6 +14,7 @@
 #include <cstdlib>
 #include <fstream>
 #include <iostream>
+#include <set>
 #include <spdlog/spdlog.h>
 #include <string>
 #include <unordered_map>
@@ -210,16 +211,26 @@ int main(int argc, char* argv[]) {
                 spec.dlcAppIds = details.dlcAppIds;
             }
 
-            // Resolve base depots and DLC-owned depots in one pass.
-            auto officialDepots = Manager::SteamApi::GetAppDepots(appId);
+            // Resolve the base game and every DLC from their own official
+            // depot lists. DLC AppIDs are not necessarily DepotIDs.
             std::vector<uint32_t> targetDepotIds;
-            for (const auto& d : officialDepots) {
-                // Only request keys for non-shared depots
-                if (!d.isShared) {
-                    targetDepotIds.push_back(d.depotId);
+            auto appendOwnedDepots = [&targetDepotIds, &spec, appId](uint32_t ownerAppId) {
+                std::set<uint32_t> uniqueDepots;
+                for (const auto& d : Manager::SteamApi::GetAppDepots(ownerAppId)) {
+                    if (!d.isShared && uniqueDepots.insert(d.depotId).second) {
+                        targetDepotIds.push_back(d.depotId);
+                        uint32_t dlcOwner = d.dlcAppId != 0 ? d.dlcAppId : ownerAppId;
+                        if (dlcOwner != appId) {
+                            spec.depotOwners[d.depotId] = dlcOwner;
+                        }
+                    }
                 }
+            };
+            appendOwnedDepots(appId);
+            for (uint32_t dlcAppId : spec.dlcAppIds) {
+                appendOwnedDepots(dlcAppId);
             }
-            auto keys = Manager::DepotKeyStore::FindKeysForUnlock(appId, spec.dlcAppIds, targetDepotIds);
+            auto keys = Manager::DepotKeyStore::FindKeysForUnlock(appId, {}, targetDepotIds);
 
             for (const auto& kv : keys) {
                 spec.depotKeys[kv.first] = kv.second;
@@ -357,12 +368,7 @@ int main(int argc, char* argv[]) {
                                  "snapshot repository.\n";
                 }
             }
-            Manager::WebDavConfig webdav;
-            webdav.serverUrl = config.webdavServerUrl;
-            webdav.username = config.webdavUsername;
-            webdav.password = config.webdavPassword;
-            webdav.remoteRootPath = config.webdavRemoteRoot.empty() ? OmniEndpoints::CloudSave::kDefaultRemoteRoot
-                                                                    : config.webdavRemoteRoot;
+            Manager::WebDavConfig webdav = Manager::WebDavConfigFromDto(config);
             if (targetAppId != 0) {
                 if (!Manager::SavePathResolver::IsCloudSyncEnabled(targetAppId)) {
                     if (!silent) {
@@ -417,12 +423,7 @@ int main(int argc, char* argv[]) {
                 std::cerr << " [ERROR] Cloud save is not configured or disabled.\n";
                 return 1;
             }
-            Manager::WebDavConfig webdav;
-            webdav.serverUrl = config.webdavServerUrl;
-            webdav.username = config.webdavUsername;
-            webdav.password = config.webdavPassword;
-            webdav.remoteRootPath = config.webdavRemoteRoot.empty() ? OmniEndpoints::CloudSave::kDefaultRemoteRoot
-                                                                    : config.webdavRemoteRoot;
+            Manager::WebDavConfig webdav = Manager::WebDavConfigFromDto(config);
             std::cout << "[OmniSteam] Restoring saves for AppID " << appId << " from WebDAV...\n";
             bool ok = Manager::CloudSaveManager::RestoreAppSaves(appId, webdav);
             std::cout << (ok ? " [SUCCESS] Restore completed.\n" : " [FAILED] Restore failed.\n");

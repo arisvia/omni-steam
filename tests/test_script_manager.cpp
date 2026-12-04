@@ -68,6 +68,7 @@ void TestScriptDeduplicationWithDepotKeys() {
     spec.gameName = "Baldur's Gate 3";
     spec.depotKeyHex = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
     spec.dlcAppIds = {2138330, 2564880};
+    spec.depotOwners[2138330] = 2138330;
     spec.depotKeys[2138330] = "aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899";
     spec.appTicketHex = "112233445566";
     spec.eTicketHex = "deadbeefcafebabe";
@@ -91,6 +92,43 @@ void TestScriptDeduplicationWithDepotKeys() {
     OMNI_CHECK(lua.find("setETicket(1086940, \"deadbeefcafebabe\")") != std::string::npos);
 
     std::cout << "[PASS] TestScriptDeduplicationWithDepotKeys\n";
+}
+
+void TestDlcOwnedDepotGeneration() {
+    Manager::UnlockGameSpec spec;
+    spec.appId = 3920610;
+    spec.gameName = "FATAL FRAME II: Crimson Butterfly REMAKE";
+    spec.dlcAppIds = {4123370, 4123380, 4423570};
+    spec.depotOwners[4123380] = 4123380;
+    spec.depotKeys[4123380] = "373ac671ea014e7cf29c347bbb4f27efa8fb93238f339504fa412757e9bd6b0a";
+
+    const std::string lua = Manager::ScriptManager::GenerateLuaScript(spec);
+    OMNI_CHECK(lua.find("addappid(4123380, 0, \"373ac671ea014e7cf29c347bbb4f27efa8fb93238f339504fa412757e9bd6b0a\")") !=
+               std::string::npos);
+    OMNI_CHECK(lua.find("addappid(4123370)\n") != std::string::npos);
+    OMNI_CHECK(lua.find("addappid(4423570)\n") != std::string::npos);
+    OMNI_CHECK(lua.find("addappid(4123380)\n") == std::string::npos);
+    std::cout << "[PASS] TestDlcOwnedDepotGeneration\n";
+}
+
+void TestDlcDepotWithDifferentIdGeneration() {
+    Manager::UnlockGameSpec spec;
+    spec.appId = 2358720;
+    spec.gameName = "Black Myth: Wukong";
+    spec.dlcAppIds = {2672610, 3288260};
+    spec.depotOwners[2672611] = 2672610;
+    spec.depotOwners[3288261] = 3288260;
+    spec.depotKeys[2672611] = "9f7513ce3953f71d2f994a9a331b862c8a41aeae89b0ff0933336aeef1796220";
+    spec.depotKeys[3288261] = "dd58656a765e3490f9479f111d16728b1ffa1b0b474076884b122c344153ff52";
+
+    const std::string lua = Manager::ScriptManager::GenerateLuaScript(spec);
+    OMNI_CHECK(lua.find("addappid(2672610)\naddappid(3288260)\n") != std::string::npos);
+    OMNI_CHECK(lua.find("addappid(2672611, 0, \"9f7513ce3953f71d2f994a9a331b862c8a41aeae89b0ff0933336aeef1796220\")") !=
+               std::string::npos);
+    OMNI_CHECK(lua.find("addappid(3288261, 0, \"dd58656a765e3490f9479f111d16728b1ffa1b0b474076884b122c344153ff52\")") !=
+               std::string::npos);
+    OMNI_CHECK(lua.find("addappid(2672611)\n") == std::string::npos);
+    std::cout << "[PASS] TestDlcDepotWithDifferentIdGeneration\n";
 }
 
 void TestEnsureAppManifestInvalidApp() {
@@ -154,6 +192,8 @@ int main() {
     TestScriptGeneration();
     TestScriptLifecycle();
     TestScriptDeduplicationWithDepotKeys();
+    TestDlcOwnedDepotGeneration();
+    TestDlcDepotWithDifferentIdGeneration();
     TestEnsureAppManifestInvalidApp();
     TestEnsureAppManifestSanitizesVdfName();
     TestManifestPinGeneration();

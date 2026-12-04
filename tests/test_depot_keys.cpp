@@ -76,14 +76,31 @@ void TestDepotKeyStore() {
     OMNI_CHECK(exactKeys.count(367521) > 0);
     OMNI_CHECK(exactKeys.count(999999999) == 0);
 
-    // Exact base depots must not suppress DLC-owned depot keys.
-    auto wukongUnlockKeys = Manager::DepotKeyStore::FindKeysForUnlock(2358720, {2672610, 3288260}, {2358721});
+    // When an exact target list is supplied, only those official depots are
+    // returned; DLC-owned depots must be enumerated into that list by caller.
+    auto wukongUnlockKeys =
+        Manager::DepotKeyStore::FindKeysForUnlock(2358720, {2672610, 3288260}, {2358721, 2672611, 3288261});
+    OMNI_CHECK(wukongUnlockKeys.size() == 3);
     OMNI_CHECK(wukongUnlockKeys.count(2358721) > 0);
     OMNI_CHECK(wukongUnlockKeys.count(2672611) > 0);
     OMNI_CHECK(wukongUnlockKeys.count(3288261) > 0);
-    auto driverKeys = Manager::DepotKeyStore::FindKeysForUnlock(920490, {920630}, {920491});
+    auto driverKeys = Manager::DepotKeyStore::FindKeysForUnlock(920490, {920630}, {920491, 920630});
+    OMNI_CHECK(driverKeys.size() == 2);
     OMNI_CHECK(driverKeys.count(920491) > 0);
     OMNI_CHECK(driverKeys.count(920630) > 0);
+    // An exact official list is authoritative. DLC AppIDs are not necessarily
+    // DepotIDs, and numeric neighbors can belong to unrelated applications.
+    std::vector<uint32_t> losslessDepots = {993091};
+    auto losslessExact = Manager::DepotKeyStore::FindKeysForUnlock(993090, {}, losslessDepots);
+    OMNI_CHECK(losslessExact.size() == 1);
+    OMNI_CHECK(losslessExact.count(993091) > 0);
+    OMNI_CHECK(losslessExact.count(993092) == 0);
+
+    // Missing keys stay missing; an exact request must never invent a value
+    // or substitute a neighboring numeric record.
+    std::vector<uint32_t> artbookDepots = {4123380};
+    auto artbookExact = Manager::DepotKeyStore::FindKeysForUnlock(4123380, {}, artbookDepots);
+    OMNI_CHECK(artbookExact.empty());
 
     std::cout << "[PASS] TestDepotKeyStore (Binary format loaded & Depot 1 verified)\n";
 }

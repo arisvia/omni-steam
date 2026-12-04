@@ -10,6 +10,7 @@ struct UnlockGameSpec {
     uint32_t appId = 0;
     std::string gameName;
     std::vector<uint32_t> dlcAppIds;
+    std::unordered_map<uint32_t, uint32_t> depotOwners;
     std::string accessToken;
     uint32_t customManifestDepotId = 0;
     std::string customManifestGid;

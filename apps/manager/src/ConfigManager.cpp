@@ -180,4 +180,14 @@ bool ConfigManager::MigrateLuaFiles(const std::string& oldDir, const std::string
     }
 }
 
+WebDavConfig WebDavConfigFromDto(const ConfigDto& dto) {
+    WebDavConfig webdav;
+    webdav.serverUrl = dto.webdavServerUrl;
+    webdav.username = dto.webdavUsername;
+    webdav.password = dto.webdavPassword;
+    webdav.remoteRootPath =
+        dto.webdavRemoteRoot.empty() ? OmniEndpoints::CloudSave::kDefaultRemoteRoot : dto.webdavRemoteRoot;
+    return webdav;
+}
+
 } // namespace Manager
