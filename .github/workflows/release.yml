@@ -116,6 +116,9 @@ jobs:
       - name: Package Core & CLI Distributables
         run: |
           mkdir -p dist/core dist/cli packages
+          # Users installing from the tarball (not the repo) need the example
+          # config; CoreInstaller extracts archives without it otherwise.
+          cp omnisteam.example.toml dist/cli/
 
           # Windows packaging
           if [ "${{ runner.os }}" = "Windows" ]; then

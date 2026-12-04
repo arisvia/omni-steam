@@ -31,8 +31,8 @@ Linux x64 (含 Steam Deck / SteamOS) 与 macOS (universal) 的注入载体、Man
   - Steam Store 实时检索（AppID / DLC 树）、一键生成解锁脚本并自动匹配 `depotkeys.bin`（23 万+ 条，CDN 四镜像自动同步）；
   - 嵌入式 Web 面板（回环绑定、并发处理、请求完整性校验），支持 Steam Deck 掌机操作；
   - Doctor 系统自检、Core 安装器（本地产物 / GitHub Release 自动部署）。
-- **WebDAV 云存档**：跨平台存档智能探测（userdata / Proton compatdata）、时间戳多版本增量备份与还原。
-- **Steam Deck 原生插件 (`plugins/decky-omnisteam`)**：接入 Decky Loader 快捷菜单。
+- **WebDAV 云存档**：跨平台存档智能探测（userdata / Proton compatdata / macOS 原生路径）、时间戳多版本全量快照备份与按位置还原（本地与远端各保留最近 5 份）。
+- **Steam Deck 原生插件 (`plugins/decky-omnisteam`)**：接入 Decky Loader 快捷菜单，Python 后端直连本地 Manager（脚本列表 / 解锁 / 存档备份 / URL-Token 设置）。
 
 ---
 
@@ -55,8 +55,8 @@ ctest --test-dir build --output-on-failure -C Release
 ```
 测试套件覆盖：`PlatformTests`、`HttpTransportTests`、`IpcMetadataTests`、`ScriptManagerTests`、`SteamApiMetadataTests`、
 `CloudSaveTests`、`PackagingIntegrationTests`、`DepotKeyTests`、`PicsTokenTests`、`StatsProtoTests`、`HookStatusTests`、
-`NetPacketWireTests`、`StatsCacheTests`、`JsonFieldTests`（共 14 个完整测试套件，
-详见 [docs/TESTING.md](docs/TESTING.md)）。
+`NetPacketWireTests`、`StatsCacheTests`、`JsonFieldTests`、`ApiRouterTests`、`WebServerTests`、`PackageDeltaTests`
+（共 17 个完整测试套件，详见 [docs/TESTING.md](docs/TESTING.md)）。
 
 提交前请运行质检工具（include 完整性 + 括号配平 + clang-format 自动修复）：
 ```bash

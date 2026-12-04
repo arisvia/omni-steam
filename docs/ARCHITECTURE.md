@@ -122,8 +122,8 @@ OmniSteam 采用 **"隐身注入核心 (Headless Core) + 独立管理面板 (Dec
 | `StaticAssets` | 单文件嵌入式仪表盘（搜索/一键解锁/脚本管理/云存档/Doctor） |
 | `ScriptManager` | Lua 生成（字符串转义防注入）、appmanifest 预创建、启用/停用/删除（路径白名单校验，基于目录 mtime 内存缓存避免磁盘穿透） |
 | `DepotKeyStore` | 23万+ 密钥：多路径加载 → CDN 四镜像后台更新 → config.vdf 补录；32 位安全算术 + 数量上限 + 强制排序保证二分正确 |
-| `CoreInstaller` | 本地产物部署或 Release/Nightly 下载解压（校验解压退出码）；心跳状态机（PID 存活检测清理陈旧状态） |
-| `CloudSaveManager` + `SavePathResolver` + `WebDavClient` | 存档探测（userdata/compatdata）→ 本地版本化快照回退（保留 5 份）+ WebDAV 云端增量同步 |
+| `CoreInstaller` | 本地产物部署或 Release 下载解压（校验解压退出码 + `.sha256` sidecar 校验）；心跳状态机（PID 存活检测清理陈旧状态）；nightly 渠道未开放（fail-fast） |
+| `CloudSaveManager` + `SavePathResolver` + `WebDavClient` | 存档探测（userdata/compatdata/macOS 原生）→ 按位置命名空间的多版本全量快照（本地与远端各保留 5 份）+ 按位置还原（兼容旧扁平备份） |
 | `Doctor` | 系统自检报告（Steam 进程/安装状态/密钥库/网络） |
 | `DaemonService` | 后台常驻服务（零 Socket 文件事件队列驱动，游戏退出自动触发云存档） |
 | `ConfigManager` | omnisteam.toml 读写（值转义 + 临时文件原子替换） |
@@ -151,7 +151,7 @@ OmniSteam 采用 **"隐身注入核心 (Headless Core) + 独立管理面板 (Dec
 ├─ apps/manager/src/         Manager 三层架构 + 业务模块（见 §4）
 ├─ plugins/decky-omnisteam/  Steam Deck Decky Loader 插件
 ├─ scripts/                  Linux/SteamOS 安装与启动脚本
-├─ tests/                    十四个 CTest 套件（见 TESTING.md）
+├─ tests/                    十七个 CTest 套件（见 TESTING.md）
 ├─ tools/                    check_code.py 质检、depot_key_tool.py / process_issue_key.py 密钥工具、
 │                            harvest_signatures.py / derive_signatures.py 多平台签名采集与派生工具、
 │                            sync_upstream_patterns.py 上游锚点同步（锚点→派生→验证）

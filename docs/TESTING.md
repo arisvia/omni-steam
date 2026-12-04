@@ -23,6 +23,9 @@
 | **`NetPacketWireTests`** | `test_net_packet_wire` | `tests/test_net_packet_wire.cpp` | **畸形 wire 帧边界**：UnpackRaw 对截断/越界报文的安全拒绝（无 hook 依赖）。 |
 | **`StatsCacheTests`** | `test_stats_cache` | `tests/test_stats_cache.cpp` | **成就捐赠者缓存**：并发写入与持久化记录完整性。 |
 | **`JsonFieldTests`** | `test_json_field` | `tests/test_json_field.cpp` | **共享 JSON 字段提取**：深度作用域（嵌套键不遮蔽外层）、转义/引号感知容器配平、畸形输入与饱和计数。 |
+| **`ApiRouterTests`** | `test_api_router` | `tests/test_api_router.cpp` | **API 路由与门禁**：Host/Origin 回环校验（DNS rebinding/CSRF）、token 门、unlock 数值边界、toggle/delete 路径白名单、云配置 `__OMNI_KEEP__` 密码语义、路由边界（`/api/statusfoo` 404）。 |
+| **`WebServerTests`** | `test_web_server` | `tests/test_web_server.cpp` | **WebServer socket 契约**：启停幂等与端口复用、截断请求丢弃（FIN 不路由半包）、Content-Length 413（声明值与实传超限）、8 线程并发完整响应、16 并发上限第 17 连接拒绝。 |
+| **`PackageDeltaTests`** | `test_package_delta` | `tests/test_package_delta.cpp` | **Package 0 许可差量注入**：GrowAndAppend 原地/malloc 兜底/原生 grow 三分支、FastRemoveValue swap-with-last、热重载零膨胀生命周期、Preorder 状态门、Valve redistributable 过滤。 |
 
 ---
 
