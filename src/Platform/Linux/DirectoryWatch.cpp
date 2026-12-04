@@ -6,6 +6,7 @@
 #include <thread>
 #include <unistd.h>
 #include <vector>
+#include <filesystem>
 
 #include "OmniPlatform/OmniPlatform.h"
 
@@ -24,11 +25,22 @@ bool DirectoryWatch::StartWatch(const std::vector<std::string>& directories, Cal
     if (g_inotifyFd < 0)
         return false;
 
+    // LuaConfig parses subdirectories recursively; watch them too, and pick up
+    // directories created later via IN_CREATE|IN_ISDIR in the event loop.
     std::map<int, std::string> watchDescriptors;
-    for (const auto& dir : directories) {
-        int wd = inotify_add_watch(g_inotifyFd, dir.c_str(), IN_MODIFY | IN_CREATE | IN_DELETE | IN_CLOSE_WRITE);
+    const int kMask = IN_MODIFY | IN_CREATE | IN_DELETE | IN_CLOSE_WRITE | IN_MOVED_TO;
+    auto addWatch = [&](const std::string& dir) {
+        int wd = inotify_add_watch(g_inotifyFd, dir.c_str(), kMask);
         if (wd >= 0)
             watchDescriptors[wd] = dir;
+    };
+    for (const auto& dir : directories) {
+        addWatch(dir);
+        std::error_code ec;
+        for (const auto& entry : std::filesystem::recursive_directory_iterator(dir, ec)) {
+            if (entry.is_directory(ec))
+                addWatch(entry.path().generic_string());
+        }
     }
 
     if (watchDescriptors.empty()) {
@@ -38,7 +50,7 @@ bool DirectoryWatch::StartWatch(const std::vector<std::string>& directories, Cal
     }
 
     g_watching.store(true);
-    g_watchThread = std::thread([onChange, watchDescriptors]() {
+    g_watchThread = std::thread([onChange, watchDescriptors, kMask]() mutable {
         char buffer[4096] __attribute__((aligned(__alignof__(struct inotify_event))));
         struct pollfd pfd = {g_inotifyFd, POLLIN, 0};
 
@@ -57,6 +69,23 @@ bool DirectoryWatch::StartWatch(const std::vector<std::string>& directories, Cal
                         if (it != watchDescriptors.end()) {
                             std::string fullPath = it->second + "/" + std::string(event->name);
                             bool isDir = (event->mask & IN_ISDIR) != 0;
+                            if (isDir && (event->mask & (IN_CREATE | IN_MOVED_TO))) {
+                                // A new subdirectory: watch it (and anything already
+                                // inside) so nested scripts hot-reload from now on.
+                                int wd = inotify_add_watch(g_inotifyFd, fullPath.c_str(), kMask);
+                                if (wd >= 0)
+                                    watchDescriptors[wd] = fullPath;
+                                std::error_code ec;
+                                for (const auto& sub :
+                                     std::filesystem::recursive_directory_iterator(fullPath, ec)) {
+                                    if (sub.is_directory(ec)) {
+                                        int swd = inotify_add_watch(g_inotifyFd,
+                                                                    sub.path().generic_string().c_str(), kMask);
+                                        if (swd >= 0)
+                                            watchDescriptors[swd] = sub.path().generic_string();
+                                    }
+                                }
+                            }
                             onChange(fullPath, isDir);
                         }
                     }

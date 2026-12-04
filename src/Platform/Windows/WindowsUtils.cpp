@@ -61,7 +61,7 @@ bool DirectoryWatch::StartWatch(const std::vector<std::string>& directories, Cal
             if (fs::exists(dir)) {
                 std::wstring wDir = Encoding::Utf8ToWide(dir);
                 HANDLE hChange = FindFirstChangeNotificationW(
-                    wDir.c_str(), FALSE, FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_LAST_WRITE);
+                    wDir.c_str(), TRUE, FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_LAST_WRITE);
                 if (hChange != INVALID_HANDLE_VALUE) {
                     changeHandles.push_back(hChange);
                 }
@@ -78,9 +78,10 @@ bool DirectoryWatch::StartWatch(const std::vector<std::string>& directories, Cal
                 WaitForMultipleObjects(static_cast<DWORD>(changeHandles.size()), changeHandles.data(), FALSE, 1000);
             if (waitStatus >= WAIT_OBJECT_0 && waitStatus < WAIT_OBJECT_0 + changeHandles.size()) {
                 size_t idx = waitStatus - WAIT_OBJECT_0;
-                // Re-scan directory and trigger callback
+                // Re-scan recursively: LuaConfig parses subdirectories too, so a
+                // nested script edit must trigger the same hot reload.
                 try {
-                    for (const auto& entry : fs::directory_iterator(directories[idx])) {
+                    for (const auto& entry : fs::recursive_directory_iterator(directories[idx])) {
                         if (entry.is_regular_file()) {
                             onChange(entry.path().generic_string(), false);
                         }
