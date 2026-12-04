@@ -574,18 +574,20 @@ endif()
 
 find_program(CLANG_TIDY_BIN clang-tidy)
 if(CLANG_TIDY_BIN)
-    # Analyze translation units only: passing headers makes clang-tidy compile
-    # each one standalone (no compile_commands entry -> wrong flags, spurious
-    # errors). Header diagnostics still surface via HeaderFilterRegex when the
-    # owning .cpp includes them.
-    file(GLOB_RECURSE ALL_CXX_TRANSLATION_UNITS
-        "${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp"
-        "${CMAKE_CURRENT_SOURCE_DIR}/apps/*.cpp"
-        "${CMAKE_CURRENT_SOURCE_DIR}/tests/*.cpp"
-    )
+    # Analyze only the translation units this platform actually compiles, i.e.
+    # the entries in compile_commands.json. A raw glob of src/*.cpp would also
+    # feed clang-tidy the OTHER platforms' backends (Platform/Linux, Darwin,
+    # Posix, SymbolTable{Linux,Darwin}); on Windows those have no compile entry
+    # and their system headers (elf.h, mach-o/dyld.h, curl/curl.h) don't exist,
+    # producing spurious clang-diagnostic-errors. Each platform's CI leg lints
+    # its own sources; headers still surface via HeaderFilterRegex.
     add_custom_target(lint
-        COMMAND ${CLANG_TIDY_BIN} -p ${CMAKE_BINARY_DIR} --quiet ${ALL_CXX_TRANSLATION_UNITS}
-        COMMENT "Running clang-tidy static analysis..."
+        COMMAND ${CMAKE_COMMAND}
+            -DCOMPILE_COMMANDS=${CMAKE_BINARY_DIR}/compile_commands.json
+            -DCLANG_TIDY=${CLANG_TIDY_BIN}
+            -DBUILD_DIR=${CMAKE_BINARY_DIR}
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/run_clang_tidy.cmake
+        COMMENT "Running clang-tidy static analysis (this platform's TUs)..."
     )
 endif()
 # Packaging is done by .github/workflows/release.yml (per-platform core/cli

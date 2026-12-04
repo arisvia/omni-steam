@@ -43,7 +43,6 @@ std::atomic<void*> g_pCPackageInfo{nullptr};
 std::atomic<bool> g_licenseInitialized{false};
 std::atomic<bool> g_licenseRefreshPending{false};
 std::atomic<bool> g_inBroadcast{false};
-std::atomic<bool> g_injectInProgress{false};
 
 PackageInfo* g_pInjectedPackage = nullptr;
 std::set<AppId_t> g_currentInjectedAppIdSet;
