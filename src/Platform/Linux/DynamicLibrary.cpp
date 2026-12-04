@@ -45,10 +45,6 @@ std::vector<std::string> MappedPathsNamed(const std::string& name) {
 
 } // namespace
 
-DynamicLibrary::ModuleHandle DynamicLibrary::Load(const std::string& path) {
-    return dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
-}
-
 DynamicLibrary::ModuleHandle DynamicLibrary::GetLoadedModule(const std::string& name) {
     if (ModuleHandle handle = dlopen(name.c_str(), RTLD_NOLOAD | RTLD_NOW)) {
         return handle;
@@ -75,15 +71,6 @@ void* DynamicLibrary::GetFunction(ModuleHandle handle, const std::string& name) 
     return handle ? dlsym(handle, name.c_str()) : nullptr;
 }
 
-bool DynamicLibrary::Free(ModuleHandle handle) {
-    return handle ? dlclose(handle) == 0 : false;
-}
-
-std::string DynamicLibrary::GetCurrentDirectoryPath() {
-    char buffer[PATH_MAX];
-    return getcwd(buffer, sizeof(buffer)) ? std::string(buffer) : "";
-}
-
 std::string DynamicLibrary::GetModulePath(ModuleHandle handle) {
     if (!handle)
         return "";
@@ -92,10 +79,6 @@ std::string DynamicLibrary::GetModulePath(ModuleHandle handle) {
         return std::string(lm->l_name);
     }
     return "";
-}
-
-uint32_t DynamicLibrary::GetLastErrorCode() {
-    return 0;
 }
 
 } // namespace OmniPlatform

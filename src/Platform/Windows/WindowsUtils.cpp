@@ -18,52 +18,7 @@
 namespace fs = std::filesystem;
 
 namespace OmniPlatform {
-namespace {
-std::vector<int16_t> ParsePattern(const std::string& pattern) {
-    std::vector<int16_t> bytes;
-    std::istringstream stream(pattern);
-    std::string byteStr;
 
-    while (stream >> byteStr) {
-        if (byteStr == "?" || byteStr == "??") {
-            bytes.push_back(-1);
-        } else {
-            bytes.push_back(static_cast<int16_t>(std::stoul(byteStr, nullptr, 16)));
-        }
-    }
-    return bytes;
-}
-} // namespace
-
-uintptr_t ByteSearch::FindPattern(uintptr_t start, size_t length, const std::string& pattern) {
-    auto patternBytes = ParsePattern(pattern);
-    if (patternBytes.empty() || length < patternBytes.size())
-        return 0;
-
-    const uint8_t* memory = reinterpret_cast<const uint8_t*>(start);
-    size_t patternSize = patternBytes.size();
-
-    for (size_t i = 0; i <= length - patternSize; ++i) {
-        bool match = true;
-        for (size_t j = 0; j < patternSize; ++j) {
-            if (patternBytes[j] != -1 && memory[i + j] != static_cast<uint8_t>(patternBytes[j])) {
-                match = false;
-                break;
-            }
-        }
-        if (match)
-            return start + i;
-    }
-    return 0;
-}
-
-uintptr_t ByteSearch::FindPatternInModule(const std::string& moduleName, const std::string& pattern) {
-    uintptr_t textStart = 0;
-    size_t textSize = 0;
-    if (!BinaryParser::GetModuleTextSection(moduleName, textStart, textSize))
-        return 0;
-    return FindPattern(textStart, textSize, pattern);
-}
 static std::atomic<bool> g_httpAllowInsecureTls{false};
 static std::atomic<bool> g_watchRunning{false};
 
@@ -148,6 +103,118 @@ bool DirectoryWatch::StartWatch(const std::vector<std::string>& directories, Cal
 void DirectoryWatch::StopWatch() {
     g_watchRunning.store(false);
 }
+
+namespace {
+// RAII bundle for one WinHTTP request lifecycle (session -> connect -> request).
+struct WinHttpHandles {
+    HINTERNET session = nullptr;
+    HINTERNET connect = nullptr;
+    HINTERNET request = nullptr;
+    ~WinHttpHandles() {
+        if (request)
+            WinHttpCloseHandle(request);
+        if (connect)
+            WinHttpCloseHandle(connect);
+        if (session)
+            WinHttpCloseHandle(session);
+    }
+};
+
+// Cracks the URL, opens session/connect/request with the shared proxy,
+// timeout and TLS policy. Returns false with res.error set on any failure.
+bool OpenWinHttpRequest(const std::string& url, const wchar_t* method, int timeoutMs, const char* userAgent,
+                        URL_COMPONENTS& urlComp, std::wstring& hostName, WinHttpHandles& handles, Http::Response& res) {
+    const std::wstring wUrl = Encoding::Utf8ToWide(url);
+    urlComp = URL_COMPONENTS{};
+    urlComp.dwStructSize = sizeof(urlComp);
+    urlComp.dwHostNameLength = static_cast<DWORD>(-1);
+    urlComp.dwUrlPathLength = static_cast<DWORD>(-1);
+    urlComp.dwExtraInfoLength = static_cast<DWORD>(-1);
+    urlComp.dwSchemeLength = static_cast<DWORD>(-1);
+    if (!WinHttpCrackUrl(wUrl.c_str(), static_cast<DWORD>(wUrl.length()), 0, &urlComp)) {
+        res.error = "Invalid URL format (error " + std::to_string(GetLastError()) + ")";
+        return false;
+    }
+    if (!IsSupportedHttpScheme(urlComp.nScheme)) {
+        res.error = "Unsupported URL scheme (only http and https are allowed)";
+        return false;
+    }
+
+    hostName.assign(urlComp.lpszHostName, urlComp.dwHostNameLength);
+    std::wstring urlPath;
+    if (urlComp.dwUrlPathLength > 0 && urlComp.lpszUrlPath) {
+        urlPath = std::wstring(urlComp.lpszUrlPath, urlComp.dwUrlPathLength);
+    } else {
+        urlPath = L"/";
+    }
+    if (urlComp.dwExtraInfoLength > 0 && urlComp.lpszExtraInfo) {
+        urlPath += std::wstring(urlComp.lpszExtraInfo, urlComp.dwExtraInfoLength);
+    }
+
+    // Use WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY (4) on Windows 8.1+ to inherit system VPN / proxy settings
+    const std::wstring requestAgent =
+        Encoding::Utf8ToWide(userAgent ? userAgent : OmniEndpoints::Http::UserAgentForUrl(url));
+    handles.session = WinHttpOpen(requestAgent.c_str(), 4 /* WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY */,
+                                  WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+    if (!handles.session) {
+        handles.session = WinHttpOpen(requestAgent.c_str(), WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME,
+                                      WINHTTP_NO_PROXY_BYPASS, 0);
+    }
+    if (!handles.session) {
+        res.error = "WinHttpOpen failed";
+        return false;
+    }
+
+    if (timeoutMs > 0) {
+        WinHttpSetTimeouts(handles.session, timeoutMs, timeoutMs, timeoutMs, timeoutMs);
+    }
+
+    // Enable TLS 1.2 and TLS 1.3
+    DWORD secureProtocols = WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2 | WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_3;
+    WinHttpSetOption(handles.session, WINHTTP_OPTION_SECURE_PROTOCOLS, &secureProtocols, sizeof(secureProtocols));
+
+    handles.connect = WinHttpConnect(handles.session, hostName.c_str(), urlComp.nPort, 0);
+    if (!handles.connect) {
+        res.error = "WinHttpConnect failed";
+        return false;
+    }
+
+    const DWORD flags = (urlComp.nScheme == INTERNET_SCHEME_HTTPS) ? WINHTTP_FLAG_SECURE : 0;
+    handles.request = WinHttpOpenRequest(handles.connect, method, urlPath.c_str(), nullptr, WINHTTP_NO_REFERER,
+                                         WINHTTP_DEFAULT_ACCEPT_TYPES, flags);
+    if (!handles.request) {
+        res.error = "WinHttpOpenRequest failed";
+        return false;
+    }
+
+    // Opt-in only (security.allow_insecure_tls): skipping chain validation lets a MITM
+    // tamper with manifest request codes, signature documents and depot keys.
+    ApplyTlsVerification(handles.request, urlComp.nScheme);
+    return true;
+}
+
+// Drains the response body after WinHttpReceiveResponse succeeded.
+void ReadWinHttpBody(HINTERNET hRequest, std::string& body) {
+    body.clear();
+    DWORD dwSize = 0;
+    do {
+        dwSize = 0;
+        if (!WinHttpQueryDataAvailable(hRequest, &dwSize))
+            break;
+        if (dwSize == 0)
+            break;
+
+        std::vector<char> buffer(dwSize);
+        DWORD dwDownloaded = 0;
+        if (WinHttpReadData(hRequest, buffer.data(), dwSize, &dwDownloaded)) {
+            body.append(buffer.data(), dwDownloaded);
+        } else {
+            break;
+        }
+    } while (dwSize > 0);
+}
+} // namespace
+
 Http::Response Http::Get(const std::string& url, int timeoutMs, const char* userAgent) {
     Response res;
     if (url.empty()) {
@@ -159,101 +226,36 @@ Http::Response Http::Get(const std::string& url, int timeoutMs, const char* user
     int maxRedirects = 8;
 
     while (maxRedirects-- > 0) {
-        std::wstring wUrl = Encoding::Utf8ToWide(currentUrl);
         URL_COMPONENTS urlComp{};
-        urlComp.dwStructSize = sizeof(urlComp);
-        urlComp.dwHostNameLength = static_cast<DWORD>(-1);
-        urlComp.dwUrlPathLength = static_cast<DWORD>(-1);
-        urlComp.dwExtraInfoLength = static_cast<DWORD>(-1);
-        urlComp.dwSchemeLength = static_cast<DWORD>(-1);
-
-        if (!WinHttpCrackUrl(wUrl.c_str(), static_cast<DWORD>(wUrl.length()), 0, &urlComp)) {
-            res.error = "Invalid URL format (error " + std::to_string(GetLastError()) + ")";
+        std::wstring hostName;
+        WinHttpHandles handles;
+        if (!OpenWinHttpRequest(currentUrl, L"GET", timeoutMs, userAgent, urlComp, hostName, handles, res))
             return res;
-        }
-        if (!IsSupportedHttpScheme(urlComp.nScheme)) {
-            res.error = "Unsupported URL scheme (only http and https are allowed)";
-            return res;
-        }
-
-        std::wstring hostName(urlComp.lpszHostName, urlComp.dwHostNameLength);
-        std::wstring urlPath;
-        if (urlComp.dwUrlPathLength > 0 && urlComp.lpszUrlPath) {
-            urlPath = std::wstring(urlComp.lpszUrlPath, urlComp.dwUrlPathLength);
-        } else {
-            urlPath = L"/";
-        }
-        if (urlComp.dwExtraInfoLength > 0 && urlComp.lpszExtraInfo) {
-            urlPath += std::wstring(urlComp.lpszExtraInfo, urlComp.dwExtraInfoLength);
-        }
-
-        // Use WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY (4) on Windows 8.1+ to inherit system VPN / proxy settings
-        const std::wstring requestAgent =
-            Encoding::Utf8ToWide(userAgent ? userAgent : OmniEndpoints::Http::UserAgentForUrl(currentUrl));
-        HINTERNET hSession = WinHttpOpen(requestAgent.c_str(), 4 /* WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY */,
-                                         WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
-        if (!hSession) {
-            hSession = WinHttpOpen(requestAgent.c_str(), WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME,
-                                   WINHTTP_NO_PROXY_BYPASS, 0);
-        }
-        if (!hSession) {
-            res.error = "WinHttpOpen failed";
-            return res;
-        }
-
-        if (timeoutMs > 0) {
-            WinHttpSetTimeouts(hSession, timeoutMs, timeoutMs, timeoutMs, timeoutMs);
-        }
-
-        // Enable TLS 1.2 and TLS 1.3
-        DWORD secureProtocols = WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2 | WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_3;
-        WinHttpSetOption(hSession, WINHTTP_OPTION_SECURE_PROTOCOLS, &secureProtocols, sizeof(secureProtocols));
-
-        HINTERNET hConnect = WinHttpConnect(hSession, hostName.c_str(), urlComp.nPort, 0);
-        if (!hConnect) {
-            WinHttpCloseHandle(hSession);
-            res.error = "WinHttpConnect failed";
-            return res;
-        }
-
-        DWORD flags = (urlComp.nScheme == INTERNET_SCHEME_HTTPS) ? WINHTTP_FLAG_SECURE : 0;
-        HINTERNET hRequest = WinHttpOpenRequest(hConnect, L"GET", urlPath.c_str(), nullptr, WINHTTP_NO_REFERER,
-                                                WINHTTP_DEFAULT_ACCEPT_TYPES, flags);
-        if (!hRequest) {
-            WinHttpCloseHandle(hConnect);
-            WinHttpCloseHandle(hSession);
-            res.error = "WinHttpOpenRequest failed";
-            return res;
-        }
 
         DWORD redirectPolicy = WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP;
-        WinHttpSetOption(hRequest, WINHTTP_OPTION_REDIRECT_POLICY, &redirectPolicy, sizeof(redirectPolicy));
-
-        // Opt-in only (security.allow_insecure_tls): skipping chain validation lets a MITM
-        // tamper with manifest request codes, signature documents and depot keys.
-        ApplyTlsVerification(hRequest, urlComp.nScheme);
+        WinHttpSetOption(handles.request, WINHTTP_OPTION_REDIRECT_POLICY, &redirectPolicy, sizeof(redirectPolicy));
 
         BOOL bResults =
-            WinHttpSendRequest(hRequest, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0);
+            WinHttpSendRequest(handles.request, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0);
         if (bResults) {
-            bResults = WinHttpReceiveResponse(hRequest, nullptr);
+            bResults = WinHttpReceiveResponse(handles.request, nullptr);
         }
 
         if (bResults) {
             DWORD statusCode = 0;
             DWORD size = sizeof(statusCode);
-            WinHttpQueryHeaders(hRequest, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+            WinHttpQueryHeaders(handles.request, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
                                 WINHTTP_HEADER_NAME_BY_INDEX, &statusCode, &size, WINHTTP_NO_HEADER_INDEX);
             res.statusCode = static_cast<int>(statusCode);
 
             // Handle HTTP Redirects (301, 302, 303, 307, 308) across domains (e.g. GitHub to CDN)
             if (statusCode >= 300 && statusCode < 400) {
                 DWORD locSize = 0;
-                WinHttpQueryHeaders(hRequest, WINHTTP_QUERY_LOCATION, WINHTTP_HEADER_NAME_BY_INDEX, nullptr, &locSize,
-                                    WINHTTP_NO_HEADER_INDEX);
+                WinHttpQueryHeaders(handles.request, WINHTTP_QUERY_LOCATION, WINHTTP_HEADER_NAME_BY_INDEX, nullptr,
+                                    &locSize, WINHTTP_NO_HEADER_INDEX);
                 if (locSize > 0) {
                     std::vector<wchar_t> locBuf(locSize / sizeof(wchar_t) + 1);
-                    if (WinHttpQueryHeaders(hRequest, WINHTTP_QUERY_LOCATION, WINHTTP_HEADER_NAME_BY_INDEX,
+                    if (WinHttpQueryHeaders(handles.request, WINHTTP_QUERY_LOCATION, WINHTTP_HEADER_NAME_BY_INDEX,
                                             locBuf.data(), &locSize, WINHTTP_NO_HEADER_INDEX)) {
                         std::string nextUrl = Encoding::WideToUtf8(locBuf.data());
                         if (nextUrl.rfind("//", 0) == 0) {
@@ -277,54 +279,25 @@ Http::Response Http::Get(const std::string& url, int timeoutMs, const char* user
                             res.statusCode = 0;
                             res.body.clear();
                             res.error = "Unsupported redirect URL scheme (only http and https are allowed)";
-                            WinHttpCloseHandle(hRequest);
-                            WinHttpCloseHandle(hConnect);
-                            WinHttpCloseHandle(hSession);
                             return res;
                         }
                         if (urlComp.nScheme == INTERNET_SCHEME_HTTPS && nextComp.nScheme != INTERNET_SCHEME_HTTPS) {
                             res.statusCode = 0;
                             res.body.clear();
                             res.error = "Refused HTTPS-to-HTTP redirect downgrade";
-                            WinHttpCloseHandle(hRequest);
-                            WinHttpCloseHandle(hConnect);
-                            WinHttpCloseHandle(hSession);
                             return res;
                         }
 
                         currentUrl = nextUrl;
-                        WinHttpCloseHandle(hRequest);
-                        WinHttpCloseHandle(hConnect);
-                        WinHttpCloseHandle(hSession);
-                        continue;
+                        continue; // handles released by RAII before the next hop
                     }
                 }
             }
 
-            res.body.clear();
-            DWORD dwSize = 0;
-            do {
-                dwSize = 0;
-                if (!WinHttpQueryDataAvailable(hRequest, &dwSize))
-                    break;
-                if (dwSize == 0)
-                    break;
-
-                std::vector<char> buffer(dwSize);
-                DWORD dwDownloaded = 0;
-                if (WinHttpReadData(hRequest, buffer.data(), dwSize, &dwDownloaded)) {
-                    res.body.append(buffer.data(), dwDownloaded);
-                } else {
-                    break;
-                }
-            } while (dwSize > 0);
+            ReadWinHttpBody(handles.request, res.body);
         } else {
             res.error = "WinHttp request failed (error " + std::to_string(GetLastError()) + ")";
         }
-
-        WinHttpCloseHandle(hRequest);
-        WinHttpCloseHandle(hConnect);
-        WinHttpCloseHandle(hSession);
         return res;
     }
 
@@ -346,111 +319,31 @@ Http::Response Http::Post(const std::string& url, const std::string& body, const
         return res;
     }
 
-    std::wstring wUrl = Encoding::Utf8ToWide(url);
     URL_COMPONENTS urlComp{};
-    urlComp.dwStructSize = sizeof(urlComp);
-    urlComp.dwHostNameLength = static_cast<DWORD>(-1);
-    urlComp.dwUrlPathLength = static_cast<DWORD>(-1);
-    urlComp.dwExtraInfoLength = static_cast<DWORD>(-1);
-    urlComp.dwSchemeLength = static_cast<DWORD>(-1);
-
-    if (!WinHttpCrackUrl(wUrl.c_str(), static_cast<DWORD>(wUrl.length()), 0, &urlComp)) {
-        res.error = "Invalid URL format (error " + std::to_string(GetLastError()) + ")";
+    std::wstring hostName;
+    WinHttpHandles handles;
+    if (!OpenWinHttpRequest(url, L"POST", timeoutMs, userAgent, urlComp, hostName, handles, res))
         return res;
-    }
-    if (!IsSupportedHttpScheme(urlComp.nScheme)) {
-        res.error = "Unsupported URL scheme (only http and https are allowed)";
-        return res;
-    }
 
-    std::wstring hostName(urlComp.lpszHostName, urlComp.dwHostNameLength);
-    std::wstring urlPath;
-    if (urlComp.dwUrlPathLength > 0 && urlComp.lpszUrlPath) {
-        urlPath = std::wstring(urlComp.lpszUrlPath, urlComp.dwUrlPathLength);
-    } else {
-        urlPath = L"/";
-    }
-    if (urlComp.dwExtraInfoLength > 0 && urlComp.lpszExtraInfo) {
-        urlPath += std::wstring(urlComp.lpszExtraInfo, urlComp.dwExtraInfoLength);
-    }
-    const std::wstring requestAgent =
-        Encoding::Utf8ToWide(userAgent ? userAgent : OmniEndpoints::Http::UserAgentForUrl(url));
-    HINTERNET hSession = WinHttpOpen(requestAgent.c_str(), 4 /* WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY */,
-                                     WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
-    if (!hSession) {
-        hSession = WinHttpOpen(requestAgent.c_str(), WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME,
-                               WINHTTP_NO_PROXY_BYPASS, 0);
-    }
-    if (!hSession) {
-        res.error = "WinHttpOpen failed";
-        return res;
-    }
-
-    if (timeoutMs > 0) {
-        WinHttpSetTimeouts(hSession, timeoutMs, timeoutMs, timeoutMs, timeoutMs);
-    }
-
-    DWORD secureProtocols = WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2 | WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_3;
-    WinHttpSetOption(hSession, WINHTTP_OPTION_SECURE_PROTOCOLS, &secureProtocols, sizeof(secureProtocols));
-
-    HINTERNET hConnect = WinHttpConnect(hSession, hostName.c_str(), urlComp.nPort, 0);
-    if (!hConnect) {
-        WinHttpCloseHandle(hSession);
-        res.error = "WinHttpConnect failed";
-        return res;
-    }
-
-    DWORD flags = (urlComp.nScheme == INTERNET_SCHEME_HTTPS) ? WINHTTP_FLAG_SECURE : 0;
-    HINTERNET hRequest = WinHttpOpenRequest(hConnect, L"POST", urlPath.c_str(), nullptr, WINHTTP_NO_REFERER,
-                                            WINHTTP_DEFAULT_ACCEPT_TYPES, flags);
-    if (!hRequest) {
-        WinHttpCloseHandle(hConnect);
-        WinHttpCloseHandle(hSession);
-        res.error = "WinHttpOpenRequest failed";
-        return res;
-    }
-
-    ApplyTlsVerification(hRequest, urlComp.nScheme);
-
-    std::string headerStr = "Content-Type: " + contentType;
-    std::wstring wHeaders = Encoding::Utf8ToWide(headerStr);
-    BOOL bResults = WinHttpSendRequest(hRequest, wHeaders.c_str(), static_cast<DWORD>(wHeaders.length()),
+    const std::string headerStr = "Content-Type: " + contentType;
+    const std::wstring wHeaders = Encoding::Utf8ToWide(headerStr);
+    BOOL bResults = WinHttpSendRequest(handles.request, wHeaders.c_str(), static_cast<DWORD>(wHeaders.length()),
                                        const_cast<char*>(body.data()), static_cast<DWORD>(body.length()),
                                        static_cast<DWORD>(body.length()), 0);
     if (bResults) {
-        bResults = WinHttpReceiveResponse(hRequest, nullptr);
+        bResults = WinHttpReceiveResponse(handles.request, nullptr);
     }
 
     if (bResults) {
         DWORD statusCode = 0;
         DWORD size = sizeof(statusCode);
-        WinHttpQueryHeaders(hRequest, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+        WinHttpQueryHeaders(handles.request, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
                             WINHTTP_HEADER_NAME_BY_INDEX, &statusCode, &size, WINHTTP_NO_HEADER_INDEX);
         res.statusCode = static_cast<int>(statusCode);
-
-        DWORD dwSize = 0;
-        do {
-            dwSize = 0;
-            if (!WinHttpQueryDataAvailable(hRequest, &dwSize))
-                break;
-            if (dwSize == 0)
-                break;
-
-            std::vector<char> buffer(dwSize);
-            DWORD dwDownloaded = 0;
-            if (WinHttpReadData(hRequest, buffer.data(), dwSize, &dwDownloaded)) {
-                res.body.append(buffer.data(), dwDownloaded);
-            } else {
-                break;
-            }
-        } while (dwSize > 0);
+        ReadWinHttpBody(handles.request, res.body);
     } else {
         res.error = "WinHttp POST failed (error " + std::to_string(GetLastError()) + ")";
     }
-
-    WinHttpCloseHandle(hRequest);
-    WinHttpCloseHandle(hConnect);
-    WinHttpCloseHandle(hSession);
     return res;
 }
 

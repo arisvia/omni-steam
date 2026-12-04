@@ -11,9 +11,6 @@
 
 namespace OmniPlatform {
 
-DynamicLibrary::ModuleHandle DynamicLibrary::Load(const std::string& path) {
-    return LoadLibraryA(path.c_str());
-}
 DynamicLibrary::ModuleHandle DynamicLibrary::GetLoadedModule(const std::string& name) {
     if (name.empty()) {
         return GetModuleHandleA(nullptr);
@@ -56,49 +53,9 @@ void* DynamicLibrary::GetFunction(ModuleHandle handle, const std::string& name) 
     return handle ? reinterpret_cast<void*>(GetProcAddress(reinterpret_cast<HMODULE>(handle), name.c_str())) : nullptr;
 }
 
-bool DynamicLibrary::Free(ModuleHandle handle) {
-    return handle ? FreeLibrary(reinterpret_cast<HMODULE>(handle)) != FALSE : false;
-}
-
-std::string DynamicLibrary::GetCurrentDirectoryPath() {
-    char buf[MAX_PATH];
-    return GetCurrentDirectoryA(MAX_PATH, buf) ? std::string(buf) : "";
-}
-
 std::string DynamicLibrary::GetModulePath(ModuleHandle handle) {
     char buf[MAX_PATH];
     return GetModuleFileNameA(reinterpret_cast<HMODULE>(handle), buf, MAX_PATH) ? std::string(buf) : "";
-}
-
-uint32_t DynamicLibrary::GetLastErrorCode() {
-    return GetLastError();
-}
-
-bool Memory::Protect(void* address, size_t size, uint32_t newProtect, uint32_t* oldProtect) {
-    DWORD oldP = 0;
-    DWORD prot = newProtect ? static_cast<DWORD>(newProtect) : PAGE_EXECUTE_READWRITE;
-    BOOL res = VirtualProtect(address, size, prot, &oldP);
-    if (oldProtect)
-        *oldProtect = oldP;
-    return res != FALSE;
-}
-
-bool Memory::Read(void* address, void* buffer, size_t size) {
-    if (!address || !buffer || size == 0)
-        return false;
-    SIZE_T readBytes = 0;
-    return ReadProcessMemory(GetCurrentProcess(), address, buffer, size, &readBytes) != FALSE;
-}
-
-bool Memory::Write(void* address, const void* buffer, size_t size) {
-    if (!address || !buffer || size == 0)
-        return false;
-    SIZE_T writtenBytes = 0;
-    DWORD oldProtect = 0;
-    VirtualProtect(address, size, PAGE_EXECUTE_READWRITE, &oldProtect);
-    BOOL res = WriteProcessMemory(GetCurrentProcess(), address, buffer, size, &writtenBytes);
-    VirtualProtect(address, size, oldProtect, &oldProtect);
-    return res != FALSE;
 }
 
 bool BinaryParser::GetModuleTextSection(const std::string& moduleName, uintptr_t& outStart, size_t& outSize) {

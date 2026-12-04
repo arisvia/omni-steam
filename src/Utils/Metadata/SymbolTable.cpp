@@ -4,6 +4,8 @@
 #include <cctype>
 #include <string>
 
+#include "OmniPlatform/OmniPlatform.h"
+
 namespace SymbolTable {
 
 namespace {
@@ -14,9 +16,7 @@ std::string BaseName(const std::string& path) {
 } // namespace
 
 std::string ToLower(std::string value) {
-    std::transform(value.begin(), value.end(), value.begin(),
-                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    return value;
+    return OmniPlatform::Encoding::ToLower(value);
 }
 
 bool ModuleMatches(const std::string& modulePath, const std::string& moduleName) {

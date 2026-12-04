@@ -8,10 +8,6 @@
 #include "OmniPlatform/OmniPlatform.h"
 namespace OmniPlatform {
 
-DynamicLibrary::ModuleHandle DynamicLibrary::Load(const std::string& path) {
-    return dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
-}
-
 DynamicLibrary::ModuleHandle DynamicLibrary::GetLoadedModule(const std::string& name) {
     // dlopen(RTLD_NOLOAD) on dyld matches by RESOLVED PATH, not basename.
     // Steam loads steamclient.dylib by absolute path outside the library
@@ -57,15 +53,6 @@ void* DynamicLibrary::GetFunction(ModuleHandle handle, const std::string& name) 
     return handle ? dlsym(handle, name.c_str()) : nullptr;
 }
 
-bool DynamicLibrary::Free(ModuleHandle handle) {
-    return handle ? dlclose(handle) == 0 : false;
-}
-
-std::string DynamicLibrary::GetCurrentDirectoryPath() {
-    char buf[1024];
-    return getcwd(buf, sizeof(buf)) ? std::string(buf) : "";
-}
-
 std::string DynamicLibrary::GetModulePath(ModuleHandle handle) {
     if (!handle)
         return "";
@@ -86,7 +73,4 @@ std::string DynamicLibrary::GetModulePath(ModuleHandle handle) {
     return "";
 }
 
-uint32_t DynamicLibrary::GetLastErrorCode() {
-    return 0;
-}
 } // namespace OmniPlatform

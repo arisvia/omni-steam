@@ -115,8 +115,7 @@ std::vector<std::string> Paths::GetCandidateLuaDirectories() {
             // Windows paths are case-insensitive; the registry may hand back a
             // different drive-letter casing than cwd-derived paths, which would
             // defeat the exact-match dedup below.
-            std::transform(normalized.begin(), normalized.end(), normalized.begin(),
-                           [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+            normalized = OmniPlatform::Encoding::ToLower(normalized);
 #endif
             if (!seen.contains(normalized)) {
                 seen.insert(normalized);

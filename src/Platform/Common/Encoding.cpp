@@ -83,6 +83,14 @@ std::string UrlDecode(std::string_view in) {
     return out;
 }
 
+std::string ToLower(std::string_view value) {
+    std::string out(value);
+    for (char& c : out) {
+        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    }
+    return out;
+}
+
 std::string EscapeJson(std::string_view in) {
     std::string out;
     out.reserve(in.length() + 16);

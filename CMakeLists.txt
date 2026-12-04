@@ -274,44 +274,42 @@ set(OMNIPLATFORM_COMMON_SOURCES
     src/Platform/Common/Log.cpp
     src/Platform/Common/OmniPaths.cpp
     src/Platform/Common/Encoding.cpp
+    src/Platform/Common/JsonField.cpp
+    src/Platform/Common/Detour.cpp
+    src/Platform/Common/ByteSearch.cpp
 )
 
 if(WIN32)
     set(OMNIPLATFORM_SOURCES
         ${OMNIPLATFORM_COMMON_SOURCES}
-        src/Platform/Windows/Detour.cpp
         src/Platform/Windows/DynamicLibrary.cpp
         src/Platform/Windows/WindowsUtils.cpp
     )
 elseif(APPLE)
     set(OMNIPLATFORM_SOURCES
         ${OMNIPLATFORM_COMMON_SOURCES}
-        src/Platform/Darwin/Detour.cpp
         src/Platform/Darwin/DynamicLibrary.cpp
-        src/Platform/Darwin/Memory.cpp
         src/Platform/Darwin/BinaryParser.cpp
-        src/Platform/Darwin/ByteSearch.cpp
         src/Platform/Darwin/DirectoryWatch.cpp
         src/Platform/Posix/HttpCurl.cpp
         src/Platform/Posix/CurlRuntime.cpp
         src/Platform/Darwin/Hash.cpp
         src/Platform/Darwin/Process.cpp
         src/Platform/Darwin/CredentialStore.cpp
+        src/Platform/Common/CredentialStore.cpp
     )
 else()
     set(OMNIPLATFORM_SOURCES
         ${OMNIPLATFORM_COMMON_SOURCES}
-        src/Platform/Linux/Detour.cpp
         src/Platform/Linux/DynamicLibrary.cpp
-        src/Platform/Linux/Memory.cpp
         src/Platform/Linux/BinaryParser.cpp
-        src/Platform/Linux/ByteSearch.cpp
         src/Platform/Linux/DirectoryWatch.cpp
         src/Platform/Posix/HttpCurl.cpp
         src/Platform/Posix/CurlRuntime.cpp
         src/Platform/Linux/Hash.cpp
         src/Platform/Linux/Process.cpp
         src/Platform/Linux/CredentialStore.cpp
+        src/Platform/Common/CredentialStore.cpp
     )
 endif()
 

@@ -2,8 +2,6 @@
 #include <cstdint>
 #include <cstring>
 #include <fstream>
-#include <iomanip>
-#include <sstream>
 #include <string>
 #include <vector>
 
@@ -128,14 +126,6 @@ struct Sha256Ctx {
     }
 };
 
-std::string ToHex(const uint8_t (&hash)[32]) {
-    std::ostringstream oss;
-    for (uint8_t byte : hash) {
-        oss << std::hex << std::setw(2) << std::setfill('0') << static_cast<int>(byte);
-    }
-    return oss.str();
-}
-
 } // namespace
 
 std::string Hash::Sha256(const std::vector<uint8_t>& data) {
@@ -145,7 +135,7 @@ std::string Hash::Sha256(const std::vector<uint8_t>& data) {
     }
     uint8_t out[32];
     ctx.Final(out);
-    return ToHex(out);
+    return Encoding::BytesToHex(out, sizeof(out));
 }
 
 std::string Hash::Sha256File(const std::string& filePath) {
@@ -164,7 +154,7 @@ std::string Hash::Sha256File(const std::string& filePath) {
     }
     uint8_t out[32];
     ctx.Final(out);
-    return ToHex(out);
+    return Encoding::BytesToHex(out, sizeof(out));
 }
 
 } // namespace OmniPlatform

@@ -18,6 +18,7 @@ std::string BytesToHex(const uint8_t* data, size_t length);
 std::string UrlEncode(std::string_view value);
 std::string UrlDecode(std::string_view in);
 std::string EscapeJson(std::string_view value);
+std::string ToLower(std::string_view value);
 std::string WideToUtf8(std::wstring_view wide);
 std::wstring Utf8ToWide(std::string_view utf8);
 } // namespace Encoding
@@ -33,21 +34,10 @@ public:
 class DynamicLibrary {
 public:
     using ModuleHandle = void*;
-    static ModuleHandle Load(const std::string& path);
     static ModuleHandle GetLoadedModule(const std::string& name);
     static void* GetFunction(ModuleHandle handle, const std::string& name);
-    static bool Free(ModuleHandle handle);
-    static std::string GetCurrentDirectoryPath();
     static std::string GetModulePath(ModuleHandle handle);
     static std::string GetLoadedModulePath(const std::string& name);
-    static uint32_t GetLastErrorCode();
-};
-
-class Memory {
-public:
-    static bool Protect(void* address, size_t size, uint32_t newProtect, uint32_t* oldProtect = nullptr);
-    static bool Read(void* address, void* buffer, size_t size);
-    static bool Write(void* address, const void* buffer, size_t size);
 };
 
 class BinaryParser {
