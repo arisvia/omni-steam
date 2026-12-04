@@ -494,19 +494,25 @@ jobs:
             if [ -f smoke-cache-rosetta/core_status.json ]; then break; fi
           done
           if [ ! -f smoke-cache-rosetta/core_status.json ]; then
-            # Non-gating by decision. Every x86_64 hook installs cleanly here
-            # (the core log proves it), but the Chromium webhelper cannot run
-            # x64-on-arm under Rosetta, so the host dies before the status
-            # write. Signature validation is the point of this probe; the
-            # arm64 native probe above is the gate.
-            echo "::warning::Rosetta x86_64: hooks validated, core_status.json not written (x64 Chromium-on-arm instability)"
+            # The Chromium webhelper cannot run x64-on-arm under Rosetta, so the
+            # host may die before the status write. That is tolerated ONLY with
+            # positive evidence the x86_64 slice loaded and installed its hooks:
+            # a silent "warn + exit 0" would also pass when DYLD insertion was
+            # stripped or every signature failed (the G1 class of bug).
+            CORELOG="$HOME/Library/Application Support/Steam/logs/omnisteam_core.log"
             ps aux | grep -i "[s]team" | head -10 || true
             tail -10 /tmp/omni-spawn-fallback.log 2>/dev/null || true
-            grep -E "installed|PatternLoader|Applied" "$HOME/Library/Application Support/Steam/logs/omnisteam_core.log" 2>/dev/null | tail -20 || true
-            cp "$HOME/Library/Application Support/Steam/logs/omnisteam_core.log" omnisteam_core_macos.log 2>/dev/null || true
+            cp "$CORELOG" omnisteam_core_macos.log 2>/dev/null || true
             kill $APP_PID 2>/dev/null || true
             launchctl unsetenv DYLD_INSERT_LIBRARIES 2>/dev/null || true
-            exit 0
+            if grep -q "Successfully installed" "$CORELOG" 2>/dev/null; then
+              echo "::warning::Rosetta x86_64: hooks installed (log-verified), core_status.json not written (x64 Chromium-on-arm instability)"
+              grep -E "installed|PatternLoader|Applied" "$CORELOG" | tail -20 || true
+              exit 0
+            fi
+            echo "::error::Rosetta x86_64: no core_status.json AND no hook-install evidence in the core log - insertion or signatures failed"
+            tail -40 "$CORELOG" 2>/dev/null || true
+            exit 1
           fi
           sleep 10
           cp smoke-cache-rosetta/core_status.json core_status_macos_x64.json
