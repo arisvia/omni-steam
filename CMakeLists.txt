@@ -400,11 +400,11 @@ endif()
 # can resolve it straight to System32 via KnownDLLs search-order protection,
 # while xinput1_4.dll is not in that list and loads reliably from the Steam root.
 if(WIN32)
-    if(MSVC)
-        add_library(xinput1_4 SHARED src/Platform/Windows/Proxy/xinput1_4.cpp)
-    else()
-        add_library(xinput1_4 SHARED src/Platform/Windows/Proxy/xinput1_4.cpp src/Platform/Windows/Proxy/xinput1_4.def)
-    endif()
+    # The .def carries the export ordinals (2/3/4/5/7/8/10 + NONAME 100-108)
+    # that Big Picture / Guide-button callers import by ordinal; without it an
+    # MSVC build exports nothing (no __declspec(dllexport) in the proxy) and a
+    # MinGW build loses the ordinal contract. Use it for both toolchains.
+    add_library(xinput1_4 SHARED src/Platform/Windows/Proxy/xinput1_4.cpp src/Platform/Windows/Proxy/xinput1_4.def)
 
     set_target_properties(xinput1_4 PROPERTIES 
         PREFIX ""
