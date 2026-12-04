@@ -2144,6 +2144,34 @@ def main() -> int:
 
     out_dir = args.out
     out_dir.mkdir(parents=True, exist_ok=True)
+    # The harvest pipeline runs sync_upstream_patterns first and writes the same
+    # <sha16>.toml; merge its entries instead of clobbering them. Freshly derived
+    # RVAs win on conflict (they were just verified against the local binary),
+    # but upstream-only functions and extra fields (e.g. `sig`) survive.
+    toml_path = out_dir / f"{digest[:16]}.toml"
+    if toml_path.exists():
+        try:
+            import tomllib
+
+            prior = tomllib.loads(toml_path.read_text(encoding="utf-8"))
+            prior_funcs = prior.get("functions", {})
+            merged_count = 0
+            for name, entry in prior_funcs.items():
+                if name not in resolved and isinstance(entry, dict) and entry.get("rva"):
+                    kept = {"rva": entry["rva"], "source": entry.get("source", "upstream")}
+                    if entry.get("rva_arm64"):
+                        kept["rva_arm64"] = entry["rva_arm64"]
+                    if entry.get("sig"):
+                        kept["sig"] = entry["sig"]
+                    resolved[name] = kept
+                    merged_count += 1
+                elif name in resolved and isinstance(entry, dict) and entry.get("sig"):
+                    resolved[name].setdefault("sig", entry["sig"])
+            if merged_count:
+                print(f"[derive] merged {merged_count} upstream-only function(s) from existing {toml_path.name}")
+        except Exception as exc:  # malformed prior file: derive output still wins
+            print(f"[derive] WARNING: could not merge existing {toml_path.name}: {exc}")
+
     def fmt_entry(n: str, m: dict) -> str:
         fields = []
         if "rva" in m:
@@ -2151,10 +2179,11 @@ def main() -> int:
         if "rva_arm64" in m:
             fields.append(f'rva_arm64 = "{m["rva_arm64"]}"')
         fields.append(f'source = "{m["source"]}"')
+        if "sig" in m:
+            fields.append(f'sig = "{m["sig"]}"')
         return f'{n} = {{ {", ".join(fields)} }}'
 
     entries = "\n".join(fmt_entry(n, m) for n, m in sorted(resolved.items()))
-    toml_path = out_dir / f"{digest[:16]}.toml"
     toml_path.write_text(
         TOML_TEMPLATE.format(source_name=args.binary.name, sha256=digest, kind=kind, function_entries=entries),
         encoding="utf-8",
