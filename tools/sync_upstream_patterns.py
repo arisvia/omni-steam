@@ -294,6 +294,44 @@ def main() -> int:
 
     args.out.mkdir(parents=True, exist_ok=True)
     toml_path = args.out / f"{digest[:16]}.toml"
+    # The harvest pipeline may have already written derived entries into the
+    # same <sha16>.toml (order is not guaranteed across jobs/steps). Merge:
+    # freshly anchored upstream entries win on conflict, derived-only functions
+    # and extra fields (rva_arm64, sig) survive instead of being clobbered.
+    if toml_path.exists():
+        try:
+            import tomllib
+        except ImportError:
+            print("[sync] ERROR: merging an existing TOML needs Python >= 3.11 (tomllib); "
+                  "refusing to clobber derived entries", file=sys.stderr)
+            return 1
+        try:
+            prior = tomllib.loads(toml_path.read_text(encoding="utf-8"))
+            kept_count = 0
+            for name, entry in prior.get("functions", {}).items():
+                if not isinstance(entry, dict) or not entry.get("rva"):
+                    continue
+                if name not in merged:
+                    merged[name] = {k: v for k, v in entry.items() if isinstance(v, str)}
+                    kept_count += 1
+                else:
+                    for field in ("rva_arm64", "sig"):
+                        if entry.get(field) and field not in merged[name]:
+                            merged[name][field] = entry[field]
+            if kept_count:
+                print(f"[sync] kept {kept_count} derived-only function(s) from existing {toml_path.name}")
+        except Exception as exc:  # malformed prior file: fresh sync output wins
+            print(f"[sync] WARNING: could not merge existing {toml_path.name}: {exc}")
+
+    lines = [
+        "# OmniSteam signatures - anchored by upstream DB, derived from the official binary",
+        f'binary_sha256 = "{digest}"',
+        "",
+        "[functions]",
+    ]
+    for name, entry in sorted(merged.items()):
+        extra = ", ".join(f'{k} = "{v}"' for k, v in entry.items())
+        lines.append(f"{name} = {{ {extra} }}")
     toml_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
     report_path = args.out / f"report-{digest[:16]}.json"
