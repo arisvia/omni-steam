@@ -104,7 +104,13 @@ RequestReadStatus ReadFullRequest(SOCKET clientSocket, std::string& request) {
     }
     if (request.size() > kMaxRequestSize)
         return RequestReadStatus::TooLarge;
-    return request.empty() ? RequestReadStatus::Error : RequestReadStatus::Ok;
+    // EOF/timeout before the request was complete: a truncated request must
+    // be dropped, never routed (a half-uploaded ticket body used to reach the
+    // handler as if it were whole).
+    bool tooLarge = false;
+    if (!request.empty() && IsRequestComplete(request, tooLarge))
+        return RequestReadStatus::Ok;
+    return RequestReadStatus::Error;
 }
 
 bool SendAll(SOCKET clientSocket, const std::string& data) {
@@ -139,6 +145,21 @@ void HandleClient(SOCKET clientSocket) {
     if (readStatus == RequestReadStatus::TooLarge) {
         SendAll(clientSocket, ApiRouter::MakeHttpResponse(413, "application/json",
                                                           "{\"success\":false,\"message\":\"Payload Too Large\"}"));
+        // The peer may still be uploading. Closing with unread data in the
+        // receive queue sends RST, which wipes the 413 we just queued before
+        // the client can read it (observed on Windows). Graceful half-close
+        // then a short bounded drain lets the response arrive reliably.
+#if defined(_WIN32)
+        shutdown(clientSocket, SD_SEND);
+#else
+        shutdown(clientSocket, SHUT_WR);
+#endif
+        char drain[8192];
+        for (int i = 0; i < 64; ++i) { // <= ~512 KiB, bounded by the 15s recv timeout
+            int n = recv(clientSocket, drain, sizeof(drain), 0);
+            if (n <= 0)
+                break;
+        }
     } else if (readStatus == RequestReadStatus::Ok) {
         std::string response;
         try {
