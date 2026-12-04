@@ -129,9 +129,15 @@ jobs:
             cp build/lib/*omnisteam.dll dist/core/ 2>/dev/null || true
             cp build/bin/Release/omnisteam.exe dist/cli/ 2>/dev/null || true
             cp build/bin/omnisteam.exe dist/cli/ 2>/dev/null || true
+            ls dist/core/xinput1_4.dll dist/core/libomnisteam.dll dist/cli/omnisteam.exe
+          elif [ "${{ runner.os }}" = "macOS" ]; then
+            cp build/lib/*omnisteam* dist/core/
+            cp build/bin/omnisteam dist/cli/
+            ls dist/core/libomnisteam.dylib dist/cli/omnisteam
           else
-            cp build/lib/*omnisteam* dist/core/ 2>/dev/null || true
-            cp build/bin/omnisteam dist/cli/ 2>/dev/null || true
+            cp build/lib/libomnisteam.so dist/core/
+            cp build/bin/omnisteam dist/cli/
+            ls dist/core/libomnisteam.so dist/cli/omnisteam
           fi
 
       - name: Upload Core Artifacts
@@ -139,11 +145,11 @@ jobs:
         with:
           name: omnisteam-core-${{ matrix.platform_id }}
           path: dist/core/*
-          if-no-files-found: ignore
+          if-no-files-found: error
 
       - name: Upload CLI Artifacts
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: omnisteam-cli-${{ matrix.platform_id }}
           path: dist/cli/*
-          if-no-files-found: ignore
+          if-no-files-found: error
