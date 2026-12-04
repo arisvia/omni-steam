@@ -16,10 +16,4 @@ void PostSyntheticCallback(HSteamUser hUser, int32_t iCallback, const void* pDat
 // Specifically queues LicensesUpdated_t (125) to trigger Steam UI library sidebar refresh
 void PostLicensesUpdated(HSteamUser hUser = 0);
 
-// Returns the count of pending synthetic callbacks (for diagnostics & tests)
-size_t GetPendingSyntheticCallbackCount();
-
-// Clears all pending synthetic callbacks
-void ClearSyntheticCallbacks();
-
 } // namespace Hooks_CallBack

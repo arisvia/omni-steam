@@ -2,6 +2,7 @@
 #include "HookManager.h"
 
 #include <cstdint>
+#include <spdlog/spdlog.h>
 
 #include "OmniPlatform/OmniPlatform.h"
 
@@ -13,7 +14,6 @@
     typedef retType (*name##_t)(__VA_ARGS__);                                                                          \
     static name##_t o##name = nullptr;                                                                                 \
     static retType h##name(__VA_ARGS__)
-#define HOOK_BEGIN() OmniPlatform::Detour::BeginTransaction()
 
 #define ATTACH_HOOK(addr, name)                                                                                        \
     do {                                                                                                               \
@@ -23,19 +23,25 @@
         HookManager::SetHookActive(#name, attached_);                                                                  \
     } while (0)
 
+// Resolve + attach + report the standard "installed / not resolved" lifecycle
+// for one hook. `component` is the log prefix (e.g. "Hooks_IPC"), `symbol` the
+// PatternLoader key, `name` the HOOK_FUNC basename (also the registry key).
+// Hooks with extra success-path work (provider registration, thunk fallback)
+// keep their bespoke if-blocks instead.
+#define INSTALL_RESOLVED_HOOK(component, symbol, name)                                                                 \
+    do {                                                                                                               \
+        uintptr_t fn_##name = PatternLoader::GetFunctionAddress(symbol);                                               \
+        if (fn_##name) {                                                                                               \
+            ATTACH_HOOK(fn_##name, name);                                                                              \
+            spdlog::info(component ": Successfully installed " symbol " hook at {:p}",                                 \
+                         reinterpret_cast<void*>(fn_##name));                                                          \
+        } else {                                                                                                       \
+            spdlog::warn(component ": " symbol " signature not resolved");                                             \
+            HookManager::SetHookActive(#name, false);                                                                  \
+        }                                                                                                              \
+    } while (0)
+
 #define DETACH_HOOK(addr, name)                                                                                        \
     do {                                                                                                               \
         OmniPlatform::Detour::Detach(reinterpret_cast<void**>(&o##name), reinterpret_cast<void*>(h##name));            \
     } while (0)
-
-#define INSTALL_HOOK_C(name)                                                                                           \
-    OmniPlatform::Detour::Attach(reinterpret_cast<void**>(&o##name), reinterpret_cast<void*>(h##name))
-
-#define UNINSTALL_HOOK_C(name)                                                                                         \
-    OmniPlatform::Detour::Detach(reinterpret_cast<void**>(&o##name), reinterpret_cast<void*>(h##name))
-
-#define HOOK_END() OmniPlatform::Detour::CommitTransaction()
-
-#define UNHOOK_BEGIN() OmniPlatform::Detour::BeginTransaction()
-
-#define UNHOOK_END() OmniPlatform::Detour::CommitTransaction()

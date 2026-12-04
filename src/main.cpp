@@ -22,10 +22,7 @@
 
 #include "Hook/HookManager.h"
 #include "Hook/HookStatus.h"
-
-namespace Hooks_Package {
-void SyncInjectedLicenses();
-}
+#include "Hook/Hooks_Package.h"
 
 namespace fs = std::filesystem;
 namespace Log {
@@ -131,9 +128,7 @@ static bool IsSteamHostProcess() {
     std::string exePath = OmniPlatform::Process::GetExecutablePath();
     size_t lastSlash = exePath.find_last_of("/\\");
     std::string exeName = (lastSlash != std::string::npos) ? exePath.substr(lastSlash + 1) : exePath;
-    for (char& c : exeName) {
-        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    }
+    exeName = OmniPlatform::Encoding::ToLower(exeName);
     return exeName == "steam.exe" || exeName == "steam" || exeName == "steam_osx";
 }
 
@@ -229,13 +224,18 @@ static void InitializeOmniSteam() {
                 if (!isDir && path.ends_with(".lua")) {
                     spdlog::info("Hot reload: Lua configuration modified ({}), refreshing in-memory licenses...", path);
                     LuaConfig::ReloadDirectories(watchDirs);
-                    Hooks_Package::SyncInjectedLicenses();
+                    Hooks_Package::NotifyLicenseChanged();
                 }
             });
         }
         // 4. Install Detour Hooks
         HookManager::InstallHooks();
-        UpdateCoreStatus(true, targetModule, LuaConfig::GetUnlockedApps().size());
+        OmniPlatform::Thread::StartDetached([targetModule]() {
+            for (;;) {
+                UpdateCoreStatus(true, targetModule, LuaConfig::GetUnlockedApps().size());
+                OmniPlatform::Thread::Sleep(1000);
+            }
+        });
     });
 }
 

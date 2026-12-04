@@ -36,15 +36,7 @@ HOOK_FUNC(FillInAppOverview, void*, void* pThis, void* pAppOverview, CSteamApp* 
 namespace Hooks_SteamUI {
 
 void Install() {
-    uintptr_t fnAddress = PatternLoader::GetFunctionAddress("FillInAppOverview");
-    if (fnAddress != 0) {
-        ATTACH_HOOK(fnAddress, FillInAppOverview);
-        spdlog::info("Hooks_SteamUI: Successfully installed FillInAppOverview hook at {:p}",
-                     reinterpret_cast<void*>(fnAddress));
-    } else {
-        spdlog::warn("Hooks_SteamUI: FillInAppOverview signature not resolved (may be on non-UI process)");
-        HookManager::SetHookActive("FillInAppOverview", false);
-    }
+    INSTALL_RESOLVED_HOOK("Hooks_SteamUI", "FillInAppOverview", FillInAppOverview);
 }
 
 void Uninstall() {

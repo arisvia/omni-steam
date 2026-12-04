@@ -94,26 +94,8 @@ void PostLicensesUpdated(HSteamUser hUser) {
     PostSyntheticCallback(hUser, k_iCallback_LicensesUpdated, &param, sizeof(param));
 }
 
-size_t GetPendingSyntheticCallbackCount() {
-    std::lock_guard<std::mutex> lock(g_queueMutex);
-    return g_syntheticQueue.size();
-}
-
-void ClearSyntheticCallbacks() {
-    std::lock_guard<std::mutex> lock(g_queueMutex);
-    g_syntheticQueue.clear();
-}
-
 void Install() {
-    uintptr_t fnGet = PatternLoader::GetFunctionAddress("Steam_BGetCallback");
-    if (fnGet) {
-        ATTACH_HOOK(fnGet, Steam_BGetCallback);
-        spdlog::info("Hooks_CallBack: Successfully installed Steam_BGetCallback hook at {:p}",
-                     reinterpret_cast<void*>(fnGet));
-    } else {
-        spdlog::warn("Hooks_CallBack: Steam_BGetCallback symbol not resolved (hooks dormant)");
-        HookManager::SetHookActive("Steam_BGetCallback", false);
-    }
+    INSTALL_RESOLVED_HOOK("Hooks_CallBack", "Steam_BGetCallback", Steam_BGetCallback);
 
     uintptr_t fnFree = PatternLoader::GetFunctionAddress("Steam_FreeLastCallback");
     if (fnFree) {

@@ -71,15 +71,7 @@ HOOK_FUNC(IPCProcessMessage, bool, void* pServer, int32_t hSteamPipe, void* pRea
 namespace Hooks_IPC {
 
 void Install() {
-    uintptr_t fnIPC = PatternLoader::GetFunctionAddress("IPCProcessMessage");
-    if (fnIPC) {
-        ATTACH_HOOK(fnIPC, IPCProcessMessage);
-        spdlog::info("Hooks_IPC: Successfully installed IPCProcessMessage hook at {:p}",
-                     reinterpret_cast<void*>(fnIPC));
-    } else {
-        spdlog::warn("Hooks_IPC: IPCProcessMessage signature not resolved");
-        HookManager::SetHookActive("IPCProcessMessage", false);
-    }
+    INSTALL_RESOLVED_HOOK("Hooks_IPC", "IPCProcessMessage", IPCProcessMessage);
 }
 
 void Uninstall() {

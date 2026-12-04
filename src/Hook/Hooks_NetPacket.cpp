@@ -113,60 +113,38 @@ std::deque<std::vector<uint8_t>> g_CloudResponseQueue;
 std::mutex g_CloudMutex;
 std::deque<std::vector<uint8_t>> g_StatsResponseQueue;
 std::mutex g_StatsMutex;
-inline uint64_t ReadVarint(const uint8_t*& ptr, const uint8_t* end) {
-    uint64_t val = 0;
-    if (!ProtoFields::ReadVarint(ptr, end, val)) {
-        return 0;
-    }
-    return val;
-}
 
-inline void WriteVarint(std::vector<uint8_t>& buf, uint64_t val) {
-    ProtoFields::WriteVarint(buf, val);
+// Bounded producer side of the synthesized-response queues: drop the frame
+// when the consumer fell 64 frames behind rather than growing without bound.
+void PushBounded(std::deque<std::vector<uint8_t>>& queue, std::mutex& mutex, std::vector<uint8_t> frame) {
+    std::lock_guard<std::mutex> lock(mutex);
+    if (queue.size() < 64)
+        queue.push_back(std::move(frame));
 }
 
 bool ParseProtoHeader(const uint8_t* pHdr, uint32_t cbHdr, uint64_t& jobid_source, uint64_t& jobid_target,
                       std::string& target_job_name) {
-    const uint8_t* ptr = pHdr;
-    const uint8_t* end = pHdr + cbHdr;
     jobid_source = 0;
     jobid_target = 0;
     target_job_name.clear();
 
-    while (ptr < end) {
-        uint64_t tag = ReadVarint(ptr, end);
-        uint32_t fieldNumber = static_cast<uint32_t>(tag >> 3);
-        uint32_t wireType = static_cast<uint32_t>(tag & 7);
-
-        if (wireType == 0) {
-            uint64_t val = ReadVarint(ptr, end);
-            if (fieldNumber == 10)
-                jobid_source = val;
-            else if (fieldNumber == 11)
-                jobid_target = val;
-        } else if (wireType == 1) {
-            if (end - ptr < 8)
-                break;
-            if (fieldNumber == 10) {
-                std::memcpy(&jobid_source, ptr, 8);
-            } else if (fieldNumber == 11) {
-                std::memcpy(&jobid_target, ptr, 8);
-            }
-            ptr += 8;
-        } else if (wireType == 2) {
-            uint64_t len = ReadVarint(ptr, end);
-            if (len > static_cast<uint64_t>(end - ptr))
-                break;
-            if (fieldNumber == 12) {
-                target_job_name.assign(reinterpret_cast<const char*>(ptr), static_cast<size_t>(len));
-            }
-            ptr += static_cast<size_t>(len);
-        } else if (wireType == 5) {
-            if (end - ptr < 4)
-                break;
-            ptr += 4;
-        } else {
-            break;
+    // Best-effort like the historical loop: a truncated tail keeps whatever
+    // fields were already decoded (jobids default to 0, routing then misses).
+    ProtoFields::Walker walker(pHdr, cbHdr);
+    ProtoFields::FieldSpan f;
+    while (walker.Next(f)) {
+        if (f.field == 10 && (f.wire == ProtoFields::WireVarint || f.wire == ProtoFields::WireFixed64)) {
+            if (f.wire == ProtoFields::WireVarint)
+                jobid_source = f.payloadSize;
+            else
+                std::memcpy(&jobid_source, f.payload, 8);
+        } else if (f.field == 11 && (f.wire == ProtoFields::WireVarint || f.wire == ProtoFields::WireFixed64)) {
+            if (f.wire == ProtoFields::WireVarint)
+                jobid_target = f.payloadSize;
+            else
+                std::memcpy(&jobid_target, f.payload, 8);
+        } else if (f.field == 12 && f.wire == ProtoFields::WireLengthDelim) {
+            target_job_name.assign(reinterpret_cast<const char*>(f.payload), static_cast<size_t>(f.payloadSize));
         }
     }
     return true;
@@ -174,41 +152,21 @@ bool ParseProtoHeader(const uint8_t* pHdr, uint32_t cbHdr, uint64_t& jobid_sourc
 
 bool ParseManifestRequest(const uint8_t* pBody, uint32_t cbBody, uint32_t& appId, uint32_t& depotId,
                           uint64_t& manifestId) {
-    const uint8_t* ptr = pBody;
-    const uint8_t* end = pBody + cbBody;
     appId = 0;
     depotId = 0;
     manifestId = 0;
 
-    while (ptr < end) {
-        uint64_t tag = ReadVarint(ptr, end);
-        uint32_t fieldNumber = static_cast<uint32_t>(tag >> 3);
-        uint32_t wireType = static_cast<uint32_t>(tag & 7);
-
-        if (wireType == 0) {
-            uint64_t val = ReadVarint(ptr, end);
-            if (fieldNumber == 1)
-                appId = static_cast<uint32_t>(val);
-            else if (fieldNumber == 2)
-                depotId = static_cast<uint32_t>(val);
-            else if (fieldNumber == 3)
-                manifestId = val;
-        } else if (wireType == 1) {
-            if (end - ptr < 8)
-                break;
-            ptr += 8;
-        } else if (wireType == 2) {
-            uint64_t len = ReadVarint(ptr, end);
-            if (len > static_cast<uint64_t>(end - ptr))
-                break;
-            ptr += static_cast<size_t>(len);
-        } else if (wireType == 5) {
-            if (end - ptr < 4)
-                break;
-            ptr += 4;
-        } else {
-            break;
-        }
+    ProtoFields::Walker walker(pBody, cbBody);
+    ProtoFields::FieldSpan f;
+    while (walker.Next(f)) {
+        if (f.wire != ProtoFields::WireVarint)
+            continue;
+        if (f.field == 1)
+            appId = static_cast<uint32_t>(f.payloadSize);
+        else if (f.field == 2)
+            depotId = static_cast<uint32_t>(f.payloadSize);
+        else if (f.field == 3)
+            manifestId = f.payloadSize;
     }
     return depotId != 0 && manifestId != 0;
 }
@@ -240,11 +198,11 @@ bool TryInjectRequestCode(uint64_t code, const uint8_t* pHdr, uint32_t cbHdr, co
     // header and body field untouched.
     std::vector<uint8_t> newHdr(pHdr, pHdr + cbHdr);
     newHdr.push_back(kProtoTagEresultVarint);
-    WriteVarint(newHdr, static_cast<uint64_t>(k_EResultOK));
+    ProtoFields::WriteVarint(newHdr, static_cast<uint64_t>(k_EResultOK));
 
     std::vector<uint8_t> newBody(pBody, pBody + cbBody);
     newBody.push_back(kProtoTagManifestRequestCode);
-    WriteVarint(newBody, code);
+    ProtoFields::WriteVarint(newBody, code);
 
     uint32_t newSize = 0;
     uint8_t* poolBuf = BuildPooledFrame(k_EMsgServiceMethodResponse | kMsgHdrProtoFlag, newHdr.data(),
@@ -302,7 +260,7 @@ void HandleGetUserStatsResponse(uint64_t jobId, const uint8_t* pHdr, uint32_t cb
 
     std::vector<uint8_t> newHdr(pHdr, pHdr + cbHdr);
     newHdr.push_back(kProtoTagEresultVarint);
-    WriteVarint(newHdr, static_cast<uint64_t>(k_EResultOK));
+    ProtoFields::WriteVarint(newHdr, static_cast<uint64_t>(k_EResultOK));
 
     uint32_t newSize = 0;
     uint8_t* poolBuf = BuildPooledFrame(k_EMsgServiceMethodResponse | kMsgHdrProtoFlag, newHdr.data(),
@@ -454,12 +412,7 @@ HOOK_FUNC(BBuildAndAsyncSendFrame, bool, void* pObject, int eWebSocketOpCode, ui
                         // Answer locally with an empty k_EResultOK response.
                         std::vector<uint8_t> respPkt =
                             StatsResponse::BuildServiceResponse(jobid_source, target_job_name);
-                        {
-                            std::lock_guard<std::mutex> lock(g_StatsMutex);
-                            if (g_StatsResponseQueue.size() < 64) {
-                                g_StatsResponseQueue.push_back(std::move(respPkt));
-                            }
-                        }
+                        PushBounded(g_StatsResponseQueue, g_StatsMutex, std::move(respPkt));
                         spdlog::info(
                             "Hooks_NetPacket: Synthesized local GetUserStats response for AppID {} (Tier 3 fallback)",
                             appId);
@@ -487,12 +440,7 @@ HOOK_FUNC(BBuildAndAsyncSendFrame, bool, void* pObject, int eWebSocketOpCode, ui
                         mhdr->headerLength = static_cast<uint32_t>(respHdr.size());
                         std::memcpy(respPkt.data() + sizeof(MsgHdr), respHdr.data(), respHdr.size());
 
-                        {
-                            std::lock_guard<std::mutex> lock(g_CloudMutex);
-                            if (g_CloudResponseQueue.size() < 64) {
-                                g_CloudResponseQueue.push_back(std::move(respPkt));
-                            }
-                        }
+                        PushBounded(g_CloudResponseQueue, g_CloudMutex, std::move(respPkt));
                         spdlog::info(
                             "Hooks_NetPacket: Handled Cloud RPC {} for AppID {} locally (suppressed Valve error popup)",
                             target_job_name, appId);
@@ -528,12 +476,7 @@ HOOK_FUNC(BBuildAndAsyncSendFrame, bool, void* pObject, int eWebSocketOpCode, ui
                     } else {
                         // Tier 3: answer locally with an empty k_EResultOK response.
                         std::vector<uint8_t> respPkt = StatsResponse::BuildLegacyResponse(pHdr, cbHdr, *gameId);
-                        {
-                            std::lock_guard<std::mutex> lock(g_StatsMutex);
-                            if (g_StatsResponseQueue.size() < 64) {
-                                g_StatsResponseQueue.push_back(std::move(respPkt));
-                            }
-                        }
+                        PushBounded(g_StatsResponseQueue, g_StatsMutex, std::move(respPkt));
                         spdlog::info("Hooks_NetPacket: Synthesized local CMsgClientGetUserStatsResponse for AppID {} "
                                      "(Tier 3 fallback)",
                                      appId);
@@ -546,19 +489,13 @@ HOOK_FUNC(BBuildAndAsyncSendFrame, bool, void* pObject, int eWebSocketOpCode, ui
             // addtoken-protected depots resolve without "token required" failures.
             std::vector<uint8_t> patchedBody;
             if (PicsTokenInjector::PatchProductInfoRequest(pBody, cbBody, patchedBody)) {
-                size_t totalSize = sizeof(MsgHdr) + cbHdr + patchedBody.size();
-                if (uint8_t* poolBuf = AcquirePacketSlot(totalSize)) {
-                    auto* outHdr = reinterpret_cast<MsgHdr*>(poolBuf);
-                    outHdr->eMsg = eMsg | kMsgHdrProtoFlag;
-                    outHdr->headerLength = cbHdr;
-                    std::memcpy(poolBuf + sizeof(MsgHdr), pHdr, cbHdr);
-                    std::memcpy(poolBuf + sizeof(MsgHdr) + cbHdr, patchedBody.data(), patchedBody.size());
-
+                uint32_t newSize = 0;
+                if (uint8_t* poolBuf = BuildPooledFrame(eMsg | kMsgHdrProtoFlag, pHdr, cbHdr, patchedBody, &newSize)) {
                     spdlog::info("Hooks_NetPacket: Injected access tokens into PICS request ({} -> {} bytes)", cbBody,
                                  patchedBody.size());
-                    return oBBuildAndAsyncSendFrame ? oBBuildAndAsyncSendFrame(pObject, eWebSocketOpCode, poolBuf,
-                                                                               static_cast<uint32_t>(totalSize))
-                                                    : false;
+                    return oBBuildAndAsyncSendFrame
+                               ? oBBuildAndAsyncSendFrame(pObject, eWebSocketOpCode, poolBuf, newSize)
+                               : false;
                 }
             }
         } else if ((eMsg == k_EMsgClientGamesPlayed || eMsg == k_EMsgClientGamesPlayedWithDataBlob ||
@@ -615,9 +552,26 @@ void HandleManifestResponse(uint64_t jobid_target, CNetPacket* pPacket, const ui
     }
 }
 
-// ---- Denuvo EncryptedAppTicket (eMsg 5527) ------------------------------
+// ---- ticket response injection (shared by eMsg 5527 / 858) ---------------
 // Field numbers per SteamKit: app_id=1(varint), eresult=2(int32),
-// encrypted_app_ticket=3(length-delimited submessage).
+// ticket=3(length-delimited). Both handlers differ only in ticket source,
+// response eMsg and log label.
+void InjectTicketResponse(const uint8_t* pHdr, uint32_t cbHdr, const uint8_t* pBody, uint32_t cbBody,
+                          CNetPacket* pPacket, uint32_t responseEMsg, const std::vector<uint8_t>& ticketBytes,
+                          AppId_t appId, const char* label) {
+    std::vector<uint8_t> newBody(pBody, pBody + cbBody);
+    ProtoFields::AppendVarintField(newBody, 2, static_cast<uint64_t>(k_EResultOK));
+    ProtoFields::AppendBytesField(newBody, 3, ticketBytes);
+
+    uint32_t newSize = 0;
+    uint8_t* poolBuf = BuildPooledFrame(responseEMsg | kMsgHdrProtoFlag, pHdr, cbHdr, newBody, &newSize);
+    if (!poolBuf)
+        return;
+    pPacket->m_pubData = poolBuf;
+    pPacket->m_cubData = newSize;
+    spdlog::info("Hooks_NetPacket: Injected {} for AppID {} ({} bytes)", label, appId, ticketBytes.size());
+}
+
 void HandleEncryptedAppTicketResponse(const uint8_t* pHdr, uint32_t cbHdr, const uint8_t* pBody, uint32_t cbBody,
                                       CNetPacket* pPacket) {
     auto appIdValue = ProtoFields::GetVarintField(pBody, cbBody, 1);
@@ -641,18 +595,8 @@ void HandleEncryptedAppTicketResponse(const uint8_t* pHdr, uint32_t cbHdr, const
     if (ticketBytes.empty() || ticketBytes.size() > kMaxBodySize)
         return;
 
-    std::vector<uint8_t> newBody(pBody, pBody + cbBody);
-    ProtoFields::AppendVarintField(newBody, 2, static_cast<uint64_t>(k_EResultOK));
-    ProtoFields::AppendBytesField(newBody, 3, ticketBytes);
-
-    uint32_t newSize = 0;
-    uint8_t* poolBuf = BuildPooledFrame(k_EMsgClientRequestEncryptedAppTicketResponse | kMsgHdrProtoFlag, pHdr, cbHdr,
-                                        newBody, &newSize);
-    if (!poolBuf)
-        return;
-    pPacket->m_pubData = poolBuf;
-    pPacket->m_cubData = newSize;
-    spdlog::info("Hooks_NetPacket: Injected EncryptedAppTicket for AppID {} ({} bytes)", appId, ticketBytes.size());
+    InjectTicketResponse(pHdr, cbHdr, pBody, cbBody, pPacket, k_EMsgClientRequestEncryptedAppTicketResponse,
+                         ticketBytes, appId, "EncryptedAppTicket");
 }
 
 // ---- Denuvo AppOwnershipTicket (eMsg 858) -------------------------------
@@ -726,28 +670,16 @@ void ExtractStringKVs(const uint8_t* data, uint32_t size, std::vector<RPKv>& out
 
 // Topmost = tail of the games_played vector (mirrors Steam's banner logic).
 AppId_t ParseGamesPlayedTopmost(const uint8_t* pBody, uint32_t cbBody) {
-    const uint8_t* ptr = pBody;
-    const uint8_t* end = pBody + cbBody;
     AppId_t topmost = 0;
-    if (!pBody)
-        return 0;
-    while (ptr < end) {
-        uint32_t field = 0, wire = 0;
-        if (!ProtoFields::ReadTag(ptr, end, field, wire))
-            break;
-        if (field == 1 && wire == ProtoFields::WireLengthDelim) {
-            uint64_t len = 0;
-            if (!ProtoFields::ReadVarint(ptr, end, len) || len > (uint64_t)(end - ptr))
-                break;
+    ProtoFields::Walker walker(pBody, cbBody);
+    ProtoFields::FieldSpan f;
+    while (walker.Next(f)) {
+        if (f.field == 1 && f.wire == ProtoFields::WireLengthDelim) {
             // GamePlayed.game_id = 2 (fixed64); field 1 is steam_id_gs.
-            auto gameId = ProtoFields::GetScalarField(ptr, static_cast<uint32_t>(len), 2);
+            auto gameId = ProtoFields::GetScalarField(f.payload, static_cast<uint32_t>(f.payloadSize), 2);
             if (gameId)
                 topmost = static_cast<AppId_t>(*gameId & 0xFFFFFFFFull);
-            ptr += len;
-            continue;
         }
-        if (!ProtoFields::SkipPayload(ptr, end, wire))
-            break;
     }
     return topmost;
 }
@@ -755,24 +687,12 @@ AppId_t ParseGamesPlayedTopmost(const uint8_t* pBody, uint32_t cbBody) {
 std::vector<RPKv> ParseRPUploadKVs(const uint8_t* pBody, uint32_t cbBody) {
     std::vector<RPKv> out;
     // CMsgClientRichPresenceUpload.rich_presence_kv = 1 (bytes)
-    const uint8_t* ptr = pBody;
-    const uint8_t* end = pBody + cbBody;
-    if (!pBody)
-        return out;
-    while (ptr < end) {
-        uint32_t field = 0, wire = 0;
-        if (!ProtoFields::ReadTag(ptr, end, field, wire))
-            break;
-        if (field == 1 && wire == ProtoFields::WireLengthDelim) {
-            uint64_t len = 0;
-            if (!ProtoFields::ReadVarint(ptr, end, len) || len > (uint64_t)(end - ptr))
-                break;
-            ExtractStringKVs(ptr, static_cast<uint32_t>(len), out);
-            ptr += len;
-            continue;
+    ProtoFields::Walker walker(pBody, cbBody);
+    ProtoFields::FieldSpan f;
+    while (walker.Next(f)) {
+        if (f.field == 1 && f.wire == ProtoFields::WireLengthDelim) {
+            ExtractStringKVs(f.payload, static_cast<uint32_t>(f.payloadSize), out);
         }
-        if (!ProtoFields::SkipPayload(ptr, end, wire))
-            break;
     }
     return out;
 }
@@ -791,43 +711,26 @@ void AppendKVField(std::vector<uint8_t>& friendMsg, uint32_t field, const std::s
 // thread, which calls this from TrackRPStateSend while holding g_RPMutex.
 std::optional<std::vector<uint8_t>> PatchPersonaStateBody(const std::vector<uint8_t>& body, AppId_t appid,
                                                           const std::vector<RPKv>& kvs) {
-    const uint8_t* ptr = body.data();
-    const uint8_t* end = body.data() + body.size();
     std::vector<uint8_t> out;
     out.reserve(body.size() + 128);
     bool haveStatusFlags = false;
     uint64_t statusFlags = 0;
 
-    while (ptr < end) {
-        const uint8_t* fieldStart = ptr;
-        uint32_t field = 0, wire = 0;
-        if (!ProtoFields::ReadTag(ptr, end, field, wire))
-            return std::nullopt;
-        if (!ProtoFields::SkipPayload(ptr, end, wire))
-            return std::nullopt;
-
-        if (field == kPersonaFieldStatusFlags) {
+    ProtoFields::Walker walker(body.data(), static_cast<uint32_t>(body.size()));
+    ProtoFields::FieldSpan f;
+    while (walker.Next(f)) {
+        if (f.field == kPersonaFieldStatusFlags && f.wire == ProtoFields::WireVarint) {
             // Re-append after processing (bit patched).
-            const uint8_t* valStart = fieldStart;
-            uint32_t f2 = 0, w2 = 0;
-            ProtoFields::ReadTag(valStart, end, f2, w2);
-            ProtoFields::ReadVarint(valStart, end, statusFlags);
+            statusFlags = f.payloadSize;
             haveStatusFlags = true;
             continue;
         }
-        if (field == kPersonaFieldFriends) {
-            uint64_t len = 0;
-            const uint8_t* valStart = fieldStart;
-            uint32_t f2 = 0, w2 = 0;
-            ProtoFields::ReadTag(valStart, end, f2, w2);
-            ProtoFields::ReadVarint(valStart, end, len);
-            const uint8_t* friendMsg = valStart;
-
+        if (f.field == kPersonaFieldFriends && f.wire == ProtoFields::WireLengthDelim) {
             // Friend.friendid = 1 (fixed64)
-            auto friendId = ProtoFields::GetScalarField(friendMsg, static_cast<uint32_t>(len), 1);
+            auto friendId = ProtoFields::GetScalarField(f.payload, static_cast<uint32_t>(f.payloadSize), 1);
             if (friendId && *friendId == g_RPLocalSteamId) {
                 auto pruned = ProtoFields::WithoutFields(
-                    friendMsg, static_cast<uint32_t>(len),
+                    f.payload, static_cast<uint32_t>(f.payloadSize),
                     {kFriendFieldGamePlayedAppId, kFriendFieldGameName, kFriendFieldGameId, kFriendFieldRichPresence});
                 if (!pruned)
                     return std::nullopt;
@@ -840,15 +743,13 @@ std::optional<std::vector<uint8_t>> PatchPersonaStateBody(const std::vector<uint
                     }
                 }
                 ProtoFields::AppendBytesField(out, kPersonaFieldFriends, *pruned);
-                (void)f2;
-                (void)w2;
                 continue;
             }
-            out.insert(out.end(), fieldStart, ptr);
-            continue;
         }
-        out.insert(out.end(), fieldStart, ptr);
+        out.insert(out.end(), f.fieldStart, f.end);
     }
+    if (walker.Malformed())
+        return std::nullopt; // malformed body: never publish a half-rewrite
 
     if (appid != 0) {
         if (!kvs.empty())
@@ -863,7 +764,6 @@ std::optional<std::vector<uint8_t>> PatchPersonaStateBody(const std::vector<uint
         // is irrelevant because protobuf fields are order-independent.
         ProtoFields::AppendVarintField(out, kPersonaFieldStatusFlags, statusFlags);
     }
-    (void)haveStatusFlags;
     return out;
 }
 
@@ -939,27 +839,17 @@ bool HandlePersonaStateRecv(const uint8_t* pHdr, uint32_t cbHdr, const uint8_t* 
         std::lock_guard<std::mutex> lock(g_RPMutex);
         if (g_RPLocalSteamId != 0) {
             // Friend.friendid = 1 (fixed64) inside friends (2) entries.
-            const uint8_t* ptr = pBody;
-            const uint8_t* end = pBody + cbBody;
             bool selfPresent = false;
-            while (ptr < end) {
-                uint32_t field = 0, wire = 0;
-                if (!ProtoFields::ReadTag(ptr, end, field, wire))
-                    break;
-                if (field == kPersonaFieldFriends && wire == ProtoFields::WireLengthDelim) {
-                    uint64_t len = 0;
-                    if (!ProtoFields::ReadVarint(ptr, end, len) || len > (uint64_t)(end - ptr))
-                        break;
-                    auto fid = ProtoFields::GetScalarField(ptr, static_cast<uint32_t>(len), 1);
+            ProtoFields::Walker walker(pBody, cbBody);
+            ProtoFields::FieldSpan f;
+            while (walker.Next(f)) {
+                if (f.field == kPersonaFieldFriends && f.wire == ProtoFields::WireLengthDelim) {
+                    auto fid = ProtoFields::GetScalarField(f.payload, static_cast<uint32_t>(f.payloadSize), 1);
                     if (fid && *fid == g_RPLocalSteamId) {
                         selfPresent = true;
                         break;
                     }
-                    ptr += len;
-                    continue;
                 }
-                if (!ProtoFields::SkipPayload(ptr, end, wire))
-                    break;
             }
             if (selfPresent && cbHdr <= kMaxHdrSize && cbBody <= kMaxBodySize) {
                 g_RPSelfHdr.assign(pHdr, pHdr + cbHdr);
@@ -1012,19 +902,8 @@ void HandleOwnershipTicketResponse(const uint8_t* pHdr, uint32_t cbHdr, const ui
     const auto& ticketBytes = ticketObj.data;
     if (ticketBytes.empty() || ticketBytes.size() > kMaxBodySize)
         return;
-    std::vector<uint8_t> newBody(pBody, pBody + cbBody);
-    ProtoFields::AppendVarintField(newBody, 2, static_cast<uint64_t>(k_EResultOK));
-    ProtoFields::AppendBytesField(newBody, 3, ticketBytes);
-
-    uint32_t newSize = 0;
-    uint8_t* poolBuf =
-        BuildPooledFrame(k_EMsgClientGetAppOwnershipTicketResponse | kMsgHdrProtoFlag, pHdr, cbHdr, newBody, &newSize);
-    if (!poolBuf)
-        return;
-    pPacket->m_pubData = poolBuf;
-    pPacket->m_cubData = newSize;
-    spdlog::info("Hooks_NetPacket: Injected AppOwnershipTicket [858] for AppID {} ({} bytes)", appId,
-                 ticketBytes.size());
+    InjectTicketResponse(pHdr, cbHdr, pBody, cbBody, pPacket, k_EMsgClientGetAppOwnershipTicketResponse, ticketBytes,
+                         appId, "AppOwnershipTicket [858]");
 }
 
 HOOK_FUNC(RecvPkt, void*, void* pThis, CNetPacket* pPacket) {
@@ -1194,24 +1073,9 @@ void TryDeliverRPInject(void* pThis, CNetPacket* pPacket) {
 namespace Hooks_NetPacket {
 
 void Install() {
-    uintptr_t fnSend = PatternLoader::GetFunctionAddress("BBuildAndAsyncSendFrame");
-    if (fnSend) {
-        ATTACH_HOOK(fnSend, BBuildAndAsyncSendFrame);
-        spdlog::info("Hooks_NetPacket: Successfully installed BBuildAndAsyncSendFrame hook at {:p}",
-                     reinterpret_cast<void*>(fnSend));
-    } else {
-        spdlog::warn("Hooks_NetPacket: BBuildAndAsyncSendFrame signature not resolved");
-        HookManager::SetHookActive("BBuildAndAsyncSendFrame", false);
-    }
+    INSTALL_RESOLVED_HOOK("Hooks_NetPacket", "BBuildAndAsyncSendFrame", BBuildAndAsyncSendFrame);
 
-    uintptr_t fnRecv = PatternLoader::GetFunctionAddress("RecvPkt");
-    if (fnRecv) {
-        ATTACH_HOOK(fnRecv, RecvPkt);
-        spdlog::info("Hooks_NetPacket: Successfully installed RecvPkt hook at {:p}", reinterpret_cast<void*>(fnRecv));
-    } else {
-        spdlog::warn("Hooks_NetPacket: RecvPkt signature not resolved");
-        HookManager::SetHookActive("RecvPkt", false);
-    }
+    INSTALL_RESOLVED_HOOK("Hooks_NetPacket", "RecvPkt", RecvPkt);
 }
 
 void Uninstall() {

@@ -370,6 +370,13 @@ HOOK_FUNC(CheckAppOwnership, bool, void* pObj, uint32_t appId, void* pOwn) {
         // ReleaseState (0x04) inside the enum. A layout that shifted by a byte
         // fails all three at once, which is precisely the failure an attached
         // hook and a living process cannot show.
+        if (IsValveRedistributionAppId(appId)) {
+            // Public redistributables are owned through Package 0 by design;
+            // their native result is not evidence for the injected-license ABI.
+            TryInitFakeLicenseOnce();
+            TryProcessPendingLicenseRefresh();
+            return true;
+        }
         const auto* filled = reinterpret_cast<const AppOwnership*>(pOwn);
         const bool coherent =
             filled->bOwnsLicense && filled->PackageId != 0 &&
@@ -449,25 +456,9 @@ void Install() {
         spdlog::warn("Hooks_Package: CUtlMemoryGrow signature not resolved");
     }
 
-    uintptr_t fnCheck = PatternLoader::GetFunctionAddress("CheckAppOwnership");
-    if (fnCheck) {
-        ATTACH_HOOK(fnCheck, CheckAppOwnership);
-        spdlog::info("Hooks_Package: Successfully installed CheckAppOwnership hook at {:p}",
-                     reinterpret_cast<void*>(fnCheck));
-    } else {
-        spdlog::warn("Hooks_Package: CheckAppOwnership signature not resolved");
-        HookManager::SetHookActive("CheckAppOwnership", false);
-    }
+    INSTALL_RESOLVED_HOOK("Hooks_Package", "CheckAppOwnership", CheckAppOwnership);
 
-    uintptr_t fnGetPkg = PatternLoader::GetFunctionAddress("GetPackageInfo");
-    if (fnGetPkg) {
-        ATTACH_HOOK(fnGetPkg, GetPackageInfo);
-        spdlog::info("Hooks_Package: Successfully installed GetPackageInfo hook at {:p}",
-                     reinterpret_cast<void*>(fnGetPkg));
-    } else {
-        spdlog::warn("Hooks_Package: GetPackageInfo signature not resolved");
-        HookManager::SetHookActive("GetPackageInfo", false);
-    }
+    INSTALL_RESOLVED_HOOK("Hooks_Package", "GetPackageInfo", GetPackageInfo);
 
     uintptr_t fnMark = PatternLoader::GetFunctionAddress("MarkLicenseAsChanged");
     if (fnMark) {
@@ -500,9 +491,5 @@ void Uninstall() {
 
 void NotifyLicenseChanged() {
     UpdateInjectedPackages();
-}
-
-void SyncInjectedLicenses() {
-    NotifyLicenseChanged();
 }
 } // namespace Hooks_Package

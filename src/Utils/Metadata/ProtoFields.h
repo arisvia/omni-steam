@@ -154,6 +154,86 @@ inline bool HasField(const uint8_t* body, uint32_t cbBody, uint32_t wantField) {
     return false;
 }
 
+// ---- sequential walk ----------------------------------------------------
+
+// One field of a message: [fieldStart, end) covers tag+payload; payload
+// points past the tag (and past the length varint for WireLengthDelim).
+struct FieldSpan {
+    uint32_t field = 0;
+    uint32_t wire = 0;
+    const uint8_t* fieldStart = nullptr;
+    const uint8_t* payload = nullptr;
+    uint64_t payloadSize = 0; // varint value / 8 / len / 4 per wire type
+    const uint8_t* end = nullptr;
+};
+
+// Cursor over a message's top-level fields. Next() returns false at clean
+// end-of-buffer AND on malformed input (truncated varint, overlong payload,
+// unknown wire type, field number 0); Malformed() distinguishes the two.
+class Walker {
+public:
+    Walker(const uint8_t* body, uint32_t cbBody) : ptr_(body), end_(body ? body + cbBody : body) {}
+
+    bool Next(FieldSpan& out) {
+        if (!ptr_ || ptr_ >= end_)
+            return false;
+        out.fieldStart = ptr_;
+        if (!ReadTag(ptr_, end_, out.field, out.wire))
+            return Fail();
+        out.payload = ptr_;
+        switch (out.wire) {
+            case WireVarint: {
+                uint64_t value = 0;
+                if (!ReadVarint(ptr_, end_, value))
+                    return Fail();
+                out.payloadSize = value;
+                break;
+            }
+            case WireFixed64:
+                if (end_ - ptr_ < 8)
+                    return Fail();
+                out.payloadSize = 8;
+                ptr_ += 8;
+                break;
+            case WireLengthDelim: {
+                uint64_t len = 0;
+                if (!ReadVarint(ptr_, end_, len) || len > static_cast<uint64_t>(end_ - ptr_))
+                    return Fail();
+                out.payload = ptr_; // contents start past the length varint
+                out.payloadSize = len;
+                ptr_ += static_cast<size_t>(len);
+                break;
+            }
+            case WireFixed32:
+                if (end_ - ptr_ < 4)
+                    return Fail();
+                out.payloadSize = 4;
+                ptr_ += 4;
+                break;
+            default:
+                return Fail();
+        }
+        out.end = ptr_;
+        return true;
+    }
+
+    // True when Next() stopped on malformed input (truncated varint, overlong
+    // payload, unknown wire type) rather than clean end-of-buffer. Strict
+    // callers reject the whole message when this is set after the walk.
+    bool Malformed() const { return malformed_; }
+
+private:
+    bool Fail() {
+        malformed_ = true;
+        ptr_ = end_;
+        return false;
+    }
+
+    const uint8_t* ptr_;
+    const uint8_t* end_;
+    bool malformed_ = false;
+};
+
 // Rebuilds the message without every occurrence of the listed field numbers.
 // Returns nullopt on malformed input; otherwise the pruned serialization
 // (identical bytes apart from the removed fields).

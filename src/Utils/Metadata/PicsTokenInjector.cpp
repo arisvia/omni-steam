@@ -11,9 +11,7 @@ namespace PicsTokenInjector {
 
 namespace {
 
-using ProtoFields::ReadVarint;
 using ProtoFields::WriteVarint;
-constexpr uint8_t kAppFieldTag = 0x0A;    // field 1, wire type 2
 constexpr uint8_t kAccessTokenTag = 0x10; // field 2, wire type 0
 constexpr uint32_t kMaxTokenString = 32;
 
@@ -39,51 +37,27 @@ uint64_t ResolveConfiguredToken(uint32_t appId) {
 // Appends the configured access_token to one App entry when needed.
 // Returns false when the entry is malformed or already carries the right token.
 bool PatchAppEntry(const uint8_t* data, uint64_t len, std::vector<uint8_t>& out) {
-    const uint8_t* ptr = data;
-    const uint8_t* end = data + len;
-
     uint32_t appId = 0;
     bool hasAppId = false;
     uint64_t currentToken = 0;
     bool hasCurrentToken = false;
 
-    while (ptr < end) {
-        uint64_t tag = 0;
-        if (!ReadVarint(ptr, end, tag))
-            return false;
-        uint32_t fieldNumber = static_cast<uint32_t>(tag >> 3);
-        uint32_t wireType = static_cast<uint32_t>(tag & 7);
-
-        if (wireType == 0) {
-            uint64_t value = 0;
-            if (!ReadVarint(ptr, end, value))
-                return false;
-            if (fieldNumber == 1) {
-                appId = static_cast<uint32_t>(value);
-                hasAppId = true;
-            } else if (fieldNumber == 2) {
-                currentToken = value;
-                hasCurrentToken = true;
-            }
-        } else if (wireType == 1) {
-            if (end - ptr < 8)
-                return false;
-            ptr += 8;
-        } else if (wireType == 5) {
-            if (end - ptr < 4)
-                return false;
-            ptr += 4;
-        } else if (wireType == 2) {
-            uint64_t nestedLen = 0;
-            if (!ReadVarint(ptr, end, nestedLen))
-                return false;
-            if (nestedLen > static_cast<uint64_t>(end - ptr))
-                return false;
-            ptr += static_cast<size_t>(nestedLen);
-        } else {
-            return false;
+    ProtoFields::Walker walker(data, static_cast<uint32_t>(len));
+    ProtoFields::FieldSpan f;
+    while (walker.Next(f)) {
+        if (f.wire != ProtoFields::WireVarint)
+            continue;
+        if (f.field == 1) {
+            appId = static_cast<uint32_t>(f.payloadSize);
+            hasAppId = true;
+        } else if (f.field == 2) {
+            currentToken = f.payloadSize;
+            hasCurrentToken = true;
         }
     }
+    if (walker.Malformed())
+        return false; // malformed entry: truncated varints must never be patched
+                      // (TestTruncatedVarintRejected pins this contract)
 
     if (!hasAppId || appId == 0)
         return false;
@@ -107,57 +81,25 @@ bool PatchProductInfoRequest(const uint8_t* body, uint32_t cbBody, std::vector<u
     if (!body || cbBody == 0 || cbBody > kMaxInputBytes)
         return false;
 
-    const uint8_t* ptr = body;
-    const uint8_t* end = body + cbBody;
     std::vector<uint8_t> patched;
     patched.reserve(cbBody + 32);
     bool modified = false;
 
-    while (ptr < end) {
-        const uint8_t* fieldStart = ptr;
-        uint64_t tag = 0;
-        if (!ReadVarint(ptr, end, tag))
-            return false;
-        uint32_t wireType = static_cast<uint32_t>(tag & 7);
-
-        if (wireType == 2) {
-            uint64_t len = 0;
-            if (!ReadVarint(ptr, end, len))
-                return false;
-            if (len > static_cast<uint64_t>(end - ptr))
-                return false;
-            const uint8_t* payload = ptr;
-            ptr += static_cast<size_t>(len);
-
-            std::vector<uint8_t> patchedEntry;
-            if (tag == kAppFieldTag && PatchAppEntry(payload, len, patchedEntry)) {
-                // Re-emit with a fresh length prefix around the patched entry.
-                patched.push_back(kAppFieldTag);
-                WriteVarint(patched, patchedEntry.size());
-                patched.insert(patched.end(), patchedEntry.begin(), patchedEntry.end());
-                modified = true;
-            } else {
-                patched.insert(patched.end(), fieldStart, ptr);
-            }
-        } else if (wireType == 0) {
-            uint64_t value = 0;
-            if (!ReadVarint(ptr, end, value))
-                return false;
-            patched.insert(patched.end(), fieldStart, ptr);
-        } else if (wireType == 1) {
-            if (end - ptr < 8)
-                return false;
-            ptr += 8;
-            patched.insert(patched.end(), fieldStart, ptr);
-        } else if (wireType == 5) {
-            if (end - ptr < 4)
-                return false;
-            ptr += 4;
-            patched.insert(patched.end(), fieldStart, ptr);
+    ProtoFields::Walker walker(body, cbBody);
+    ProtoFields::FieldSpan f;
+    while (walker.Next(f)) {
+        std::vector<uint8_t> patchedEntry;
+        if (f.field == 1 && f.wire == ProtoFields::WireLengthDelim &&
+            PatchAppEntry(f.payload, f.payloadSize, patchedEntry)) {
+            // Re-emit with a fresh length prefix around the patched entry.
+            ProtoFields::AppendBytesField(patched, 1, patchedEntry);
+            modified = true;
         } else {
-            return false;
+            patched.insert(patched.end(), f.fieldStart, f.end);
         }
     }
+    if (walker.Malformed())
+        return false; // malformed request: leave the original untouched
 
     if (!modified)
         return false;

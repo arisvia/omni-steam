@@ -228,14 +228,7 @@ HOOK_FUNC(GetOrAddAppDataHook, CAppData*, void* pCache, AppId_t appId, bool bCre
 namespace Hooks_Misc {
 
 void Install() {
-    uintptr_t fnSpawn = PatternLoader::GetFunctionAddress("SpawnProcess");
-    if (fnSpawn) {
-        ATTACH_HOOK(fnSpawn, SpawnProcess);
-        spdlog::info("Hooks_Misc: Successfully installed SpawnProcess hook at {:p}", reinterpret_cast<void*>(fnSpawn));
-    } else {
-        spdlog::warn("Hooks_Misc: SpawnProcess signature not resolved");
-        HookManager::SetHookActive("SpawnProcess", false);
-    }
+    INSTALL_RESOLVED_HOOK("Hooks_Misc", "SpawnProcess", SpawnProcess);
 
     uintptr_t fnOptedIn = PatternLoader::GetFunctionAddress("OptedInMask");
     if (fnOptedIn) {
@@ -271,15 +264,7 @@ void Install() {
         }
     }
 
-    uintptr_t fnAppData = PatternLoader::GetFunctionAddress("GetOrAddAppData");
-    if (fnAppData) {
-        ATTACH_HOOK(fnAppData, GetOrAddAppDataHook);
-        spdlog::info("Hooks_Misc: Successfully installed GetOrAddAppData hook at {:p}",
-                     reinterpret_cast<void*>(fnAppData));
-    } else {
-        spdlog::warn("Hooks_Misc: GetOrAddAppData signature not resolved");
-        HookManager::SetHookActive("GetOrAddAppDataHook", false);
-    }
+    INSTALL_RESOLVED_HOOK("Hooks_Misc", "GetOrAddAppData", GetOrAddAppDataHook);
 }
 
 void Uninstall() {

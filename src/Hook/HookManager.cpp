@@ -1,5 +1,13 @@
 #include "HookManager.h"
 
+#include "Hooks_CallBack.h"
+#include "Hooks_Decryption.h"
+#include "Hooks_IPC.h"
+#include "Hooks_Misc.h"
+#include "Hooks_NetPacket.h"
+#include "Hooks_Package.h"
+#include "Hooks_SteamUI.h"
+
 #include <algorithm>
 #include <mutex>
 #include <spdlog/spdlog.h>
@@ -10,38 +18,13 @@
 
 #include "OmniPlatform/OmniPlatform.h"
 
-namespace Hooks_Decryption {
-void Install();
-void Uninstall();
-} // namespace Hooks_Decryption
-namespace Hooks_CallBack {
-void Install();
-void Uninstall();
-} // namespace Hooks_CallBack
-namespace Hooks_IPC {
-void Install();
-void Uninstall();
-} // namespace Hooks_IPC
+// Hooks_Manifest has no public header (Install is a cache-directory sweep,
+// Uninstall is an intentional no-op); keep its declaration local.
 namespace Hooks_Manifest {
 void Install();
 void Uninstall();
 } // namespace Hooks_Manifest
-namespace Hooks_Misc {
-void Install();
-void Uninstall();
-} // namespace Hooks_Misc
-namespace Hooks_NetPacket {
-void Install();
-void Uninstall();
-} // namespace Hooks_NetPacket
-namespace Hooks_Package {
-void Install();
-void Uninstall();
-} // namespace Hooks_Package
-namespace Hooks_SteamUI {
-void Install();
-void Uninstall();
-} // namespace Hooks_SteamUI
+
 namespace HookManager {
 
 namespace {
