@@ -523,6 +523,32 @@ if(BUILD_TESTS)
     add_executable(test_json_field tests/test_json_field.cpp)
     target_link_libraries(test_json_field PRIVATE OmniPlatform)
     add_test(NAME JsonFieldTests COMMAND test_json_field)
+
+    # 13. API routing gates & offline route table (Host/Origin/token, numeric bounds)
+    add_executable(test_api_router tests/test_api_router.cpp
+        apps/manager/src/ApiRouter.cpp apps/manager/src/ConfigManager.cpp apps/manager/src/ScriptManager.cpp
+        apps/manager/src/SteamApi.cpp apps/manager/src/CoreInstaller.cpp apps/manager/src/DepotKeyStore.cpp
+        apps/manager/src/Doctor.cpp apps/manager/src/DenuvoImporter.cpp apps/manager/src/SteamLauncher.cpp
+        apps/manager/src/CloudSaveManager.cpp apps/manager/src/SavePathResolver.cpp apps/manager/src/WebDavClient.cpp
+        apps/manager/src/StaticAssets.cpp)
+    target_include_directories(test_api_router PRIVATE apps/manager/src)
+    target_link_libraries(test_api_router PRIVATE OmniPlatform tomlplusplus::tomlplusplus spdlog::spdlog_header_only ${PLATFORM_LIBS})
+    add_test(NAME ApiRouterTests COMMAND test_api_router)
+
+    # 14. WebServer socket contract (concurrency cap, 413, Content-Length completeness)
+    add_executable(test_web_server tests/test_web_server.cpp apps/manager/src/WebServer.cpp)
+    target_include_directories(test_web_server PRIVATE apps/manager/src)
+    target_link_libraries(test_web_server PRIVATE OmniPlatform spdlog::spdlog_header_only ${PLATFORM_LIBS})
+    add_test(NAME WebServerTests COMMAND test_web_server)
+
+    # 15. Package 0 license delta injection ("zero bloat" hot-reload regression)
+    add_executable(test_package_delta tests/test_package_delta.cpp
+        src/Hook/Hooks_Package.cpp src/Hook/HookStatus.cpp
+        src/Utils/Config/Config.cpp src/Utils/Config/LuaConfig.cpp
+        src/Utils/Metadata/DlcStore.cpp src/Utils/Metadata/PatternLoader.cpp
+        src/Utils/Security/AntiCheatGuard.cpp ${SYMBOLTABLE_SOURCES})
+    target_link_libraries(test_package_delta PRIVATE OmniPlatform tomlplusplus::tomlplusplus spdlog::spdlog_header_only ${LUA_LIB_TARGET})
+    add_test(NAME PackageDeltaTests COMMAND test_package_delta)
 endif()
 
 # ---------------------------------------------------------------------------
