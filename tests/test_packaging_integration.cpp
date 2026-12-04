@@ -11,15 +11,6 @@
 namespace fs = std::filesystem;
 
 namespace {
-bool FindFile(const std::string& relativePath) {
-    std::vector<std::string> prefixes = {"", "../", "../../", "../../../"};
-    for (const auto& p : prefixes) {
-        if (fs::exists(p + relativePath))
-            return true;
-    }
-    return false;
-}
-
 std::string ResolvePath(const std::string& relativePath) {
     std::vector<std::string> prefixes = {"", "../", "../../", "../../../"};
     for (const auto& p : prefixes) {
@@ -40,9 +31,8 @@ void TestPackagingDefinitions() {
 void TestDeckyPluginSchema() {
     std::string pluginPath = ResolvePath("plugins/decky-omnisteam/plugin.json");
     OMNI_CHECK(!pluginPath.empty());
-    std::ifstream in(pluginPath);
-    OMNI_CHECK(in.is_open());
-    std::string content((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    const std::string content = ReadTestFile(pluginPath);
+    OMNI_CHECK(!content.empty());
     OMNI_CHECK(content.find("\"name\": \"OmniSteam\"") != std::string::npos);
     OMNI_CHECK(content.find("\"api_version\": 2") != std::string::npos);
     std::cout << "[PASS] TestDeckyPluginSchema\n";
@@ -58,9 +48,8 @@ void TestSignatureAssetsIntegrity() {
 void TestXInputProxyDefinitions() {
     std::string defPath = ResolvePath("src/Platform/Windows/Proxy/xinput1_4.def");
     OMNI_CHECK(!defPath.empty());
-    std::ifstream in(defPath);
-    OMNI_CHECK(in.is_open());
-    std::string content((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    const std::string content = ReadTestFile(defPath);
+    OMNI_CHECK(!content.empty());
     OMNI_CHECK(content.find("XInputGetState @2") != std::string::npos);
     OMNI_CHECK(content.find("XInputSetState @3") != std::string::npos);
     OMNI_CHECK(content.find("XInputOrdinal100 @100 NONAME") != std::string::npos);

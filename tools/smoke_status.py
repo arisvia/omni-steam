@@ -20,6 +20,7 @@ Exit codes: 0 = pass (warnings allowed), 1 = regression, 2 = input error.
 
 import argparse
 import json
+import os
 import sys
 import time
 import urllib.request
@@ -45,9 +46,9 @@ CORE_ANCHORS = ["MarkLicenseAsChanged", "ProcessPendingLicenseUpdates"]
 
 # Known degraded paths: reported as warnings, never gate failures. Add an
 # entry only while a derivation mechanism is genuinely absent for a platform.
-# GetOrAddAppDataHook graduated to CORE_HOOKS: the NormalizeFunctionName alias
-# (GetAppDataFromAppInfo -> GetOrAddAppData) is gated by the static shape probe
-# (tools/verify_appdata_alias.py) and the real-machine hook-smoke jobs.
+# GetOrAddAppDataHook is derived from the qualified CAppInfoCache VProf literal.
+# The former CUserAppInfo vtable alias is unsafe: its r8 argument is a string
+# pointer rather than a bool. tools/verify_appdata_alias.py rejects that ABI.
 # GetPackageInfo on Linux graduated too: the callee fingerprint now decodes
 # GCC's register-primed key compare, so the ELF TOML publishes it (0xf812a0).
 KNOWN_ISSUES = {}
@@ -71,6 +72,34 @@ PLATFORM_BY_MODULE = {
     "steamclient.so": "linux",
     "steamclient.dylib": "macos",
 }
+
+
+def process_alive(pid):
+    """Check the host PID without third-party dependencies or signalling it."""
+    if sys.platform == "win32":
+        import ctypes
+        process = ctypes.windll.kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not process:
+            return False
+        try:
+            exited = ctypes.c_ulong()
+            if not ctypes.windll.kernel32.GetExitCodeProcess(process, ctypes.byref(exited)):
+                return False
+            return exited.value == 259  # STILL_ACTIVE
+        finally:
+            ctypes.windll.kernel32.CloseHandle(process)
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    # A zombie can answer kill(0) while its Steam host is already gone.
+    stat = Path(f"/proc/{pid}/stat")
+    try:
+        return stat.read_text(encoding="ascii").rsplit(")", 1)[1].split()[0] != "Z"
+    except OSError:
+        return True
 
 
 def infer_platform(doc):
@@ -104,10 +133,10 @@ def check_document(doc, platform, ui_expectation, max_age):
         fail("core is not active (active != true)")
 
     pid = doc.get("pid")
-    if isinstance(pid, int) and pid > 0:
-        ok(f"pid={pid}")
+    if isinstance(pid, int) and pid > 0 and process_alive(pid):
+        ok(f"pid={pid} alive")
     else:
-        fail(f"invalid pid: {pid!r}")
+        fail(f"invalid or dead host pid: {pid!r}")
 
     for field in ("version", "commit"):
         if isinstance(doc.get(field), str) and doc[field]:

@@ -29,17 +29,16 @@ void TestScriptGeneration() {
 }
 
 void TestScriptLifecycle() {
-    std::string tempDir = (fs::temp_directory_path() / "test_omnisteam_lua").string();
-    fs::create_directories(tempDir);
+    ScopedTempDir tempDir("test_omnisteam_lua");
 
     Manager::UnlockGameSpec spec;
     spec.appId = 9999;
     spec.gameName = "TestGame";
 
-    bool saved = Manager::ScriptManager::SaveGameUnlock(spec, tempDir);
+    bool saved = Manager::ScriptManager::SaveGameUnlock(spec, tempDir.path().string());
     OMNI_CHECK(saved);
 
-    auto list = Manager::ScriptManager::ListScripts(tempDir);
+    auto list = Manager::ScriptManager::ListScripts(tempDir.path().string());
     OMNI_CHECK(!list.empty());
     OMNI_CHECK(list[0].primaryAppId == 9999);
     OMNI_CHECK(list[0].enabled);
@@ -48,17 +47,15 @@ void TestScriptLifecycle() {
     bool toggled = Manager::ScriptManager::ToggleScript(list[0].fullPath, false);
     OMNI_CHECK(toggled);
 
-    auto listAfterToggle = Manager::ScriptManager::ListScripts(tempDir);
+    auto listAfterToggle = Manager::ScriptManager::ListScripts(tempDir.path().string());
     OMNI_CHECK(!listAfterToggle.empty());
     OMNI_CHECK(!listAfterToggle[0].enabled);
     // Test DeleteScript
     bool deleted = Manager::ScriptManager::DeleteScript(listAfterToggle[0].fullPath);
     OMNI_CHECK(deleted);
-    auto listAfterDelete = Manager::ScriptManager::ListScripts(tempDir);
+    auto listAfterDelete = Manager::ScriptManager::ListScripts(tempDir.path().string());
     OMNI_CHECK(listAfterDelete.empty());
 
-    // Clean up
-    fs::remove_all(tempDir);
     std::cout << "[PASS] TestScriptLifecycle\n";
 }
 
@@ -139,18 +136,17 @@ void TestEnsureAppManifestInvalidApp() {
 }
 
 void TestEnsureAppManifestSanitizesVdfName() {
-    std::error_code ec;
-    const fs::path tempDir = fs::temp_directory_path() / "test_omnisteam_appmanifest";
-    fs::remove_all(tempDir, ec);
-    fs::create_directories(tempDir, ec);
+    ScopedTempDir tempDir("test_omnisteam_appmanifest");
 
     const std::string maliciousName = "Evil \"Game\"\r\n\"InjectedKey\"\t\t\"1\"\\tail";
-    bool ok = Manager::WriteAppManifestToDir(tempDir.generic_string(), 123456, maliciousName);
+    bool ok = Manager::WriteAppManifestToDir(tempDir.path().generic_string(), 123456, maliciousName);
     OMNI_CHECK(ok);
 
-    const fs::path acfPath = tempDir / "appmanifest_123456.acf";
+    const fs::path acfPath = tempDir.path() / "appmanifest_123456.acf";
     OMNI_CHECK(fs::is_regular_file(acfPath));
 
+    // Read in text mode (as the original ifstream did) so CRLF written by the
+    // manifest writer is normalized to "\n" for the assertions below.
     std::ifstream in(acfPath);
     OMNI_CHECK(in.good());
     std::string content((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
@@ -163,7 +159,6 @@ void TestEnsureAppManifestSanitizesVdfName() {
                std::string::npos);
     OMNI_CHECK(content.find("\t\"installdir\"\t\t\"Evil _Game__InjectedKey_\t\t_1__tail\"\n") != std::string::npos);
 
-    fs::remove_all(tempDir, ec);
     std::cout << "[PASS] TestEnsureAppManifestSanitizesVdfName\n";
 }
 void TestManifestPinGeneration() {

@@ -11,25 +11,21 @@
 namespace fs = std::filesystem;
 
 void TestDepotKeyStoreInvalidPaths() {
-    std::error_code ec;
-    const fs::path tempDir = fs::temp_directory_path() / "test_omnisteam_depot_keys_invalid";
-    fs::remove_all(tempDir, ec);
-    fs::create_directories(tempDir, ec);
+    ScopedTempDir tempDir("test_omnisteam_depot_keys_invalid");
 
-    const fs::path emptyFile = tempDir / "empty_depotkeys.bin";
+    const fs::path emptyFile = tempDir.path() / "empty_depotkeys.bin";
     {
         std::ofstream out(emptyFile, std::ios::binary | std::ios::trunc);
     }
-    OMNI_CHECK(fs::is_directory(tempDir));
+    OMNI_CHECK(fs::is_directory(tempDir.path()));
     OMNI_CHECK(fs::is_regular_file(emptyFile));
     OMNI_CHECK(fs::file_size(emptyFile) == 0);
 
     // Passing a directory, 0-byte file, or missing file must not throw or allocate from tellg() <= 0.
-    Manager::DepotKeyStore::Initialize(tempDir.generic_string());
+    Manager::DepotKeyStore::Initialize(tempDir.path().generic_string());
     Manager::DepotKeyStore::Initialize(emptyFile.generic_string());
-    Manager::DepotKeyStore::Initialize((tempDir / "nonexistent_depotkeys.bin").generic_string());
+    Manager::DepotKeyStore::Initialize((tempDir.path() / "nonexistent_depotkeys.bin").generic_string());
 
-    fs::remove_all(tempDir, ec);
     std::cout << "[PASS] TestDepotKeyStoreInvalidPaths\n";
 }
 

@@ -17,37 +17,9 @@
 
 #include "Utils/Metadata/StatsClient.h"
 
-#ifdef OMNISTEAM_STATS_CACHE_ISOLATED_TEST
-namespace LuaConfig {
-std::string GetStatSteamId(uint32_t) {
-    return {};
-}
-} // namespace LuaConfig
-namespace Config {
-bool IsStatsApiEnabled() {
-    return false;
-}
-} // namespace Config
-
-namespace OmniPlatform {
-void Thread::StartDetached(std::function<void()> fn) {
-    std::thread(std::move(fn)).detach();
-}
-Http::Response Http::Get(const std::string&, int, const char*) {
-    return {};
-}
-} // namespace OmniPlatform
-#endif
-
 int main() {
-    const std::filesystem::path cacheDir = std::filesystem::temp_directory_path() / "test_omnisteam_stats_cache";
-    std::filesystem::remove_all(cacheDir);
-    std::filesystem::create_directories(cacheDir);
-#ifdef _WIN32
-    _putenv_s("OMNISTEAM_CACHE_DIR", cacheDir.string().c_str());
-#else
-    setenv("OMNISTEAM_CACHE_DIR", cacheDir.string().c_str(), 1);
-#endif
+    ScopedTempDir cacheDir("test_omnisteam_stats_cache");
+    ScopedEnv cacheEnv("OMNISTEAM_CACHE_DIR", cacheDir.path().string());
 
     constexpr uint32_t kWriters = 8;
     constexpr uint32_t kEntriesPerWriter = 16;
@@ -77,6 +49,5 @@ int main() {
     OMNI_CHECK(bytes.size() == expectedSize);
     input.close();
 
-    std::filesystem::remove_all(cacheDir);
     return 0;
 }

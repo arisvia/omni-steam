@@ -39,8 +39,8 @@ void TestSavePathResolver() {
 
 void TestRemoteCacheUfsResolution() {
     // Create dummy remotecache.vdf structure
-    std::string tempRoot = (fs::temp_directory_path() / "test_omnisteam_cloud").generic_string();
-    std::string appUserData = tempRoot + "/userdata/123456/999999";
+    ScopedTempDir tempRoot("test_omnisteam_cloud");
+    std::string appUserData = tempRoot.path().generic_string() + "/userdata/123456/999999";
     std::string remoteDir = appUserData + "/remote";
     fs::create_directories(remoteDir);
 
@@ -59,8 +59,6 @@ void TestRemoteCacheUfsResolution() {
     OMNI_CHECK(fs::exists(vdfPath));
     OMNI_CHECK(fs::exists(remoteDir));
 
-    // Cleanup
-    fs::remove_all(tempRoot);
     std::cout << "[PASS] TestRemoteCacheUfsResolution\n";
 }
 void TestWebDavConfig() {
@@ -191,23 +189,20 @@ void TestLocalSnapshotFallback() {
 }
 
 void TestRestorePathContainment() {
-    const fs::path root = fs::temp_directory_path() / "test_omnisteam_restore_paths";
-    const fs::path outside = fs::temp_directory_path() / "test_omnisteam_restore_outside";
-    fs::remove_all(root);
-    fs::remove_all(outside);
-    fs::create_directories(root / "nested");
-    fs::create_directories(outside);
+    ScopedTempDir root("test_omnisteam_restore_paths");
+    ScopedTempDir outside("test_omnisteam_restore_outside");
+    fs::create_directories(root.path() / "nested");
     const std::string remoteDir = "/dav/OmniSteam_Saves/10/20261120_120000";
 
     const auto regular = Manager::CloudSavePath::ResolveRestorePath(
-        root.generic_string(), "/dav/OmniSteam_Saves/10/20261120_120000/nested/save.dat", remoteDir);
+        root.path().generic_string(), "/dav/OmniSteam_Saves/10/20261120_120000/nested/save.dat", remoteDir);
     OMNI_CHECK(regular.has_value());
-    OMNI_CHECK(*regular == root / "nested" / "save.dat");
+    OMNI_CHECK(*regular == root.path() / "nested" / "save.dat");
 
     const auto percentDirectory = Manager::CloudSavePath::ResolveRestorePath(
-        root.generic_string(), "/dav/OmniSteam_Saves/10/20261120_120000/My%20Saves/", remoteDir);
+        root.path().generic_string(), "/dav/OmniSteam_Saves/10/20261120_120000/My%20Saves/", remoteDir);
     OMNI_CHECK(percentDirectory.has_value());
-    OMNI_CHECK(*percentDirectory == root / "My Saves");
+    OMNI_CHECK(*percentDirectory == root.path() / "My Saves");
 
     const std::string hostilePaths[] = {
         "/dav/OmniSteam_Saves/10/20261120_120000/../escape.dat",
@@ -234,23 +229,19 @@ void TestRestorePathContainment() {
                     .has_value());
 #endif
 
-    fs::remove_all(root);
-    fs::remove_all(outside);
     std::cout << "[PASS] TestRestorePathContainment\n";
 }
 
 void TestNestedRestorePathResolution() {
-    const fs::path root = fs::temp_directory_path() / "test_omnisteam_nested_restore";
-    fs::remove_all(root);
-    fs::create_directories(root);
+    ScopedTempDir root("test_omnisteam_nested_restore");
     const std::string remoteRoot = "/dav/OmniSteam_Saves/10/20261120_120000";
 
     // Depth 0: subdir collection resolved against localParent = root
     const auto subdirDest =
-        Manager::CloudSavePath::ResolveRestorePath(root.generic_string(), remoteRoot + "/subdir/", remoteRoot);
+        Manager::CloudSavePath::ResolveRestorePath(root.path().generic_string(), remoteRoot + "/subdir/", remoteRoot);
     OMNI_CHECK(subdirDest.has_value());
-    OMNI_CHECK(*subdirDest == root / "subdir");
-    const std::string relSubdir = fs::relative(*subdirDest, root).generic_string();
+    OMNI_CHECK(*subdirDest == root.path() / "subdir");
+    const std::string relSubdir = fs::relative(*subdirDest, root.path()).generic_string();
     OMNI_CHECK(relSubdir == "subdir");
     fs::create_directories(*subdirDest);
 
@@ -259,19 +250,19 @@ void TestNestedRestorePathResolution() {
     const auto nestedDest = Manager::CloudSavePath::ResolveRestorePath(subdirDest->generic_string(),
                                                                        remoteSubdir + "/nested.sav", remoteSubdir);
     OMNI_CHECK(nestedDest.has_value());
-    OMNI_CHECK(*nestedDest == root / "subdir" / "nested.sav");
+    OMNI_CHECK(*nestedDest == root.path() / "subdir" / "nested.sav");
 
     // Depth 1 -> Depth 2: same-named nested subdir does not flatten or double segments
     const auto deepSubdirDest = Manager::CloudSavePath::ResolveRestorePath(subdirDest->generic_string(),
                                                                            remoteSubdir + "/subdir/", remoteSubdir);
     OMNI_CHECK(deepSubdirDest.has_value());
-    OMNI_CHECK(*deepSubdirDest == root / "subdir" / "subdir");
+    OMNI_CHECK(*deepSubdirDest == root.path() / "subdir" / "subdir");
     fs::create_directories(*deepSubdirDest);
     const std::string remoteDeepSubdir = remoteSubdir + "/subdir";
     const auto deepFileDest = Manager::CloudSavePath::ResolveRestorePath(
         deepSubdirDest->generic_string(), remoteDeepSubdir + "/deep.sav", remoteDeepSubdir);
     OMNI_CHECK(deepFileDest.has_value());
-    OMNI_CHECK(*deepFileDest == root / "subdir" / "subdir" / "deep.sav");
+    OMNI_CHECK(*deepFileDest == root.path() / "subdir" / "subdir" / "deep.sav");
 
     // Traversal from inside nested localParent must still be rejected
     OMNI_CHECK(!Manager::CloudSavePath::ResolveRestorePath(subdirDest->generic_string(),
@@ -282,7 +273,7 @@ void TestNestedRestorePathResolution() {
                     .has_value());
 
     // End-to-end CloudSaveManager::RestoreDirectoryTree check (catches localParent -> localDir regressions)
-    const fs::path treeRoot = root / "tree";
+    const fs::path treeRoot = root.path() / "tree";
     fs::create_directories(treeRoot);
     const std::string remoteAppDir = "OmniSteam_Saves/10/20261120_120000";
     auto mockPropFind = [&](const std::string& dir) -> Manager::WebDavResponse {
@@ -348,40 +339,37 @@ void TestNestedRestorePathResolution() {
     OMNI_CHECK(!fs::exists(treeRoot / "deep.sav"));
     OMNI_CHECK(!fs::exists(treeRoot / "escape.sav"));
 
-    fs::remove_all(root);
     std::cout << "[PASS] TestNestedRestorePathResolution\n";
 }
 
 void TestPercentEncodedRestoreFilenames() {
-    const fs::path root = fs::temp_directory_path() / "test_omnisteam_percent_restore";
-    fs::remove_all(root);
-    fs::create_directories(root);
+    ScopedTempDir root("test_omnisteam_percent_restore");
     const std::string remoteDir = "/dav/OmniSteam_Saves/10/20261120_120000";
 
     const auto pct =
-        Manager::CloudSavePath::ResolveRestorePath(root.generic_string(), remoteDir + "/100%25.sav", remoteDir);
+        Manager::CloudSavePath::ResolveRestorePath(root.path().generic_string(), remoteDir + "/100%25.sav", remoteDir);
     OMNI_CHECK(pct.has_value());
-    OMNI_CHECK(*pct == root / "100%.sav");
+    OMNI_CHECK(*pct == root.path() / "100%.sav");
 
     // Single decode only: %2520 must become literal "%20", never space
     const auto pct20 =
         Manager::CloudSavePath::ResolveRestorePath(root.generic_string(), remoteDir + "/100%2520save.sav", remoteDir);
     OMNI_CHECK(pct20.has_value());
-    OMNI_CHECK(*pct20 == root / "100%20save.sav");
+    OMNI_CHECK(*pct20 == root.path() / "100%20save.sav");
 
-    const auto pctSub = Manager::CloudSavePath::ResolveRestorePath(root.generic_string(),
+    const auto pctSub = Manager::CloudSavePath::ResolveRestorePath(root.path().generic_string(),
                                                                    remoteDir + "/sub%25dir/file%25.sav", remoteDir);
     OMNI_CHECK(pctSub.has_value());
-    OMNI_CHECK(*pctSub == root / "sub%dir" / "file%.sav");
+    OMNI_CHECK(*pctSub == root.path() / "sub%dir" / "file%.sav");
 
     // Literal '+' in URL path must remain '+' (not decoded as form space)
     const auto plusName =
-        Manager::CloudSavePath::ResolveRestorePath(root.generic_string(), remoteDir + "/save+1.sav", remoteDir);
+        Manager::CloudSavePath::ResolveRestorePath(root.path().generic_string(), remoteDir + "/save+1.sav", remoteDir);
     OMNI_CHECK(plusName.has_value());
-    OMNI_CHECK(*plusName == root / "save+1.sav");
+    OMNI_CHECK(*plusName == root.path() / "save+1.sav");
 
     // End-to-end CloudSaveManager::RestoreDirectoryTree check for %25 and encoded download paths
-    const fs::path treeRoot = root / "tree";
+    const fs::path treeRoot = root.path() / "tree";
     fs::create_directories(treeRoot);
     const std::string remoteAppDir = "OmniSteam_Saves/10/20261120_120000";
     std::vector<std::string> downloadedPaths;
@@ -434,34 +422,24 @@ void TestPercentEncodedRestoreFilenames() {
     OMNI_CHECK(std::find(downloadedPaths.begin(), downloadedPaths.end(), remoteAppDir + "/save%2B1.sav") !=
                downloadedPaths.end());
 
-    fs::remove_all(root);
     std::cout << "[PASS] TestPercentEncodedRestoreFilenames\n";
 }
 
 void TestBackupAppSavesLocalSafeguard() {
     const uint32_t fakeAppId = 991234;
-    const fs::path tempSaveRoot = fs::temp_directory_path() / "test_omnisteam_save_safeguard";
-    fs::remove_all(tempSaveRoot);
+    ScopedTempDir tempSaveRoot("test_omnisteam_save_safeguard");
 
 #if defined(_WIN32)
-    const char* envName = "LOCALAPPDATA";
-    const char* priorEnvPtr = std::getenv(envName);
-    const bool hadPriorEnv = priorEnvPtr != nullptr;
-    const std::string priorEnv = hadPriorEnv ? priorEnvPtr : "";
-    _putenv_s(envName, tempSaveRoot.generic_string().c_str());
-    const fs::path appSaveDir = tempSaveRoot / std::to_string(fakeAppId);
+    ScopedEnv env("LOCALAPPDATA", tempSaveRoot.path().generic_string());
+    const fs::path appSaveDir = tempSaveRoot.path() / std::to_string(fakeAppId);
 #else
-    const char* envName = "HOME";
-    const char* priorEnvPtr = std::getenv(envName);
-    const bool hadPriorEnv = priorEnvPtr != nullptr;
-    const std::string priorEnv = hadPriorEnv ? priorEnvPtr : "";
-    setenv(envName, tempSaveRoot.generic_string().c_str(), 1);
+    ScopedEnv env("HOME", tempSaveRoot.path().generic_string());
 #if defined(__APPLE__)
-    const fs::path appSaveDir =
-        tempSaveRoot / "Library" / "Application Support" / "Steam" / "userdata" / "12345" / std::to_string(fakeAppId);
+    const fs::path appSaveDir = tempSaveRoot.path() / "Library" / "Application Support" / "Steam" / "userdata" /
+                                "12345" / std::to_string(fakeAppId);
 #else
     const fs::path appSaveDir =
-        tempSaveRoot / ".local" / "share" / "Steam" / "userdata" / "12345" / std::to_string(fakeAppId);
+        tempSaveRoot.path() / ".local" / "share" / "Steam" / "userdata" / "12345" / std::to_string(fakeAppId);
 #endif
 #endif
 
@@ -499,15 +477,6 @@ void TestBackupAppSavesLocalSafeguard() {
     OMNI_CHECK(hasSnapshotFile());
 
     fs::remove_all(backupRoot);
-    fs::remove_all(tempSaveRoot);
-#if defined(_WIN32)
-    _putenv_s(envName, hadPriorEnv ? priorEnv.c_str() : "");
-#else
-    if (hadPriorEnv)
-        setenv(envName, priorEnv.c_str(), 1);
-    else
-        unsetenv(envName);
-#endif
     std::cout << "[PASS] TestBackupAppSavesLocalSafeguard\n";
 }
 
@@ -515,15 +484,9 @@ int main() {
     std::cout << "Running OmniSteam Cloud Save & WebDAV Tests...\n";
 
     // Hermetic sandbox isolation: redirect config & cache directories into temp
-    std::string tempSandbox = (fs::temp_directory_path() / "test_omnisteam_sandbox").generic_string();
-    fs::create_directories(tempSandbox);
-#if defined(_WIN32)
-    _putenv_s("OMNISTEAM_CONFIG_DIR", tempSandbox.c_str());
-    _putenv_s("OMNISTEAM_CACHE_DIR", tempSandbox.c_str());
-#else
-    setenv("OMNISTEAM_CONFIG_DIR", tempSandbox.c_str(), 1);
-    setenv("OMNISTEAM_CACHE_DIR", tempSandbox.c_str(), 1);
-#endif
+    ScopedTempDir tempSandbox("test_omnisteam_sandbox");
+    ScopedEnv configEnv("OMNISTEAM_CONFIG_DIR", tempSandbox.path().generic_string());
+    ScopedEnv cacheEnv("OMNISTEAM_CACHE_DIR", tempSandbox.path().generic_string());
 
     TestSavePathResolver();
     TestWebDavConfig();
@@ -536,9 +499,6 @@ int main() {
     TestNestedRestorePathResolution();
     TestPercentEncodedRestoreFilenames();
     TestBackupAppSavesLocalSafeguard();
-
-    std::error_code ec;
-    fs::remove_all(tempSandbox, ec);
 
     std::cout << "All Cloud Save Tests Passed!\n";
     return 0;
