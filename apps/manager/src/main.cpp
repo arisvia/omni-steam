@@ -10,19 +10,19 @@
 #include "WebDavClient.h"
 #include "WebServer.h"
 
+#include <chrono>
 #include <cstdint>
 #include <cstdlib>
+#include <ctime>
 #include <fstream>
+#include <iomanip>
 #include <iostream>
 #include <set>
 #include <spdlog/spdlog.h>
+#include <sstream>
 #include <string>
 #include <unordered_map>
 #include <vector>
-#include <chrono>
-#include <ctime>
-#include <iomanip>
-#include <sstream>
 
 #if defined(OMNI_PLATFORM_WINDOWS)
 #include <windows.h>

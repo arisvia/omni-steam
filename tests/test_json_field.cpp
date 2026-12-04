@@ -3,8 +3,8 @@
 #include <cstdint>
 #include <iostream>
 #include <string>
-#include <vector>
 #include <string_view>
+#include <vector>
 
 #include "OmniPlatform/JsonField.h"
 
@@ -59,7 +59,7 @@ void TestMalformedAndContainerEnd() {
     OMNI_CHECK(Json::GetString("", "k").empty());
     OMNI_CHECK(Json::GetString("{", "k").empty());
     OMNI_CHECK(Json::GetString(R"({"k":"unterminated)", "k").empty());
-    OMNI_CHECK(Json::ObjectText(R"({"k":{"x":1)", "k").empty()); // unbalanced
+    OMNI_CHECK(Json::ObjectText(R"({"k":{"x":1)", "k").empty());                      // unbalanced
     OMNI_CHECK(Json::GetUint(R"({"k":99999999999999999999999})", "k") == UINT64_MAX); // saturates
     // FindContainerEnd handles arrays and mixed nesting.
     const std::string arr = R"({"list":[1,{"a":2},[3]],"after":1})";

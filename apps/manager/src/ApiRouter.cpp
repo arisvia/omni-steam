@@ -15,6 +15,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdint>
+#include <cstring>
 #include <iomanip>
 #include <regex>
 #include <set>
@@ -100,14 +101,30 @@ bool ParseUint32Safe(const std::string& text, uint32_t& out) {
 
 // Raw value of a "?key=value" query parameter (first occurrence, URL-encoded
 // as received; callers decode). "" when absent. Stops at '&', space or CRLF.
+// Scoped to the request line: searching the whole request let a Referer or
+// Cookie header ("...?q=evil") shadow the real query string.
 std::string GetQueryParam(const std::string& request, const std::string& key) {
-    const std::string needle = key + "=";
-    const size_t pos = request.find(needle);
-    if (pos == std::string::npos)
+    const size_t lineEnd = request.find_first_of("\r\n");
+    const std::string requestLine = request.substr(0, lineEnd == std::string::npos ? request.size() : lineEnd);
+    const size_t queryStart = requestLine.find('?');
+    if (queryStart == std::string::npos)
         return "";
-    const size_t start = pos + needle.size();
-    const size_t end = request.find_first_of(" &\r\n", start);
-    return request.substr(start, (end == std::string::npos ? request.size() : end) - start);
+    const std::string query = requestLine.substr(queryStart + 1);
+    const std::string needle = key + "=";
+    size_t pos = 0;
+    while (pos < query.size()) {
+        // Match whole parameter names only: "appid=" must not match "xappid=".
+        if (query.compare(pos, needle.size(), needle) == 0 && (pos == 0 || query[pos - 1] == '&')) {
+            const size_t start = pos + needle.size();
+            const size_t end = query.find_first_of("& ", start);
+            return query.substr(start, (end == std::string::npos ? query.size() : end) - start);
+        }
+        const size_t next = query.find('&', pos);
+        if (next == std::string::npos)
+            break;
+        pos = next + 1;
+    }
+    return "";
 }
 
 uint32_t GetQueryParamUint32(const std::string& request, const std::string& key) {
@@ -121,6 +138,19 @@ uint32_t GetQueryParamUint32(const std::string& request, const std::string& key)
 std::string GetRequestBody(const std::string& request) {
     const size_t bodyPos = request.find("\r\n\r\n");
     return bodyPos == std::string::npos ? "" : request.substr(bodyPos + 4);
+}
+
+// Prefix route match with a path boundary: "GET /api/status" must not also
+// match "/api/statusfoo". The next character after the route must end the
+// path (space, '?', or end of request line).
+bool RouteIs(const std::string& request, const char* methodAndPath) {
+    const size_t len = std::strlen(methodAndPath);
+    if (request.compare(0, len, methodAndPath) != 0)
+        return false;
+    if (request.size() == len)
+        return true;
+    const char next = request[len];
+    return next == ' ' || next == '?' || next == '\r' || next == '\n';
 }
 
 std::string MakeSuccessResponse(bool ok) {
@@ -319,12 +349,12 @@ std::string ApiRouter::HandleRequest(const std::string& request) {
     }
 
     // 1. Static HTML Root
-    if (request.rfind("GET / ", 0) == 0 || request.rfind("GET /index.html", 0) == 0) {
+    if (request.rfind("GET / ", 0) == 0 || RouteIs(request, "GET /index.html")) {
         return MakeHttpResponse(200, "text/html", StaticAssets::GetIndexHtml());
     }
 
     // 2. /api/status - Live System & Hook States
-    if (request.rfind("GET /api/status", 0) == 0) {
+    if (RouteIs(request, "GET /api/status")) {
         uint32_t pid = 0;
         bool isRunning = CheckSteamProcess(&pid);
         auto scripts = ScriptManager::ListScripts();
@@ -387,7 +417,7 @@ std::string ApiRouter::HandleRequest(const std::string& request) {
     }
 
     // 3. /api/appdetails - App & DLC Details
-    if (request.rfind("GET /api/appdetails?", 0) == 0) {
+    if (RouteIs(request, "GET /api/appdetails")) {
         const uint32_t appId = GetQueryParamUint32(request, "appId");
 
         auto details = SteamApi::GetAppDetails(appId);
@@ -423,7 +453,7 @@ std::string ApiRouter::HandleRequest(const std::string& request) {
     }
 
     // 4. /api/core/install & /api/core/uninstall
-    if (request.rfind("POST /api/core/install", 0) == 0) {
+    if (RouteIs(request, "POST /api/core/install")) {
         std::string body = GetRequestBody(request);
         std::string channel = "release";
         if (!body.empty()) {
@@ -438,13 +468,13 @@ std::string ApiRouter::HandleRequest(const std::string& request) {
         return MakeHttpResponse(200, "application/json", json.str());
     }
 
-    if (request.rfind("POST /api/core/uninstall", 0) == 0) {
+    if (RouteIs(request, "POST /api/core/uninstall")) {
         bool ok = CoreInstaller::UninstallCore();
         return MakeSuccessResponse(ok);
     }
 
     // 4b. /api/steam/launch - start Steam with platform injection active
-    if (request.rfind("POST /api/steam/launch", 0) == 0) {
+    if (RouteIs(request, "POST /api/steam/launch")) {
         auto res = SteamLauncher::Launch();
         std::ostringstream json;
         json << "{\"success\":" << (res.success ? "true" : "false") << ",\"message\":\""
@@ -453,18 +483,12 @@ std::string ApiRouter::HandleRequest(const std::string& request) {
     }
 
     // 5. /api/denuvo/upload - Denuvo Tickets
-    if (request.rfind("POST /api/denuvo/upload", 0) == 0) {
+    if (RouteIs(request, "POST /api/denuvo/upload")) {
         std::string payload = GetRequestBody(request);
 
-        std::string filename = "";
-        size_t fnPos = request.find("X-Filename:");
-        if (fnPos != std::string::npos) {
-            size_t fnEnd = request.find("\r\n", fnPos);
-            std::string enc = request.substr(fnPos + 11, fnEnd - (fnPos + 11));
-            while (!enc.empty() && enc.front() == ' ')
-                enc.erase(0, 1);
-            filename = OmniPlatform::Encoding::UrlDecode(enc);
-        }
+        // Header-scoped extraction (case-insensitive): a raw find over the
+        // whole request let the ticket payload itself spoof "X-Filename:".
+        std::string filename = OmniPlatform::Encoding::UrlDecode(GetRequestHeader(request, "X-Filename"));
 
         auto res = DenuvoImporter::ImportFromPayload(payload, filename);
         std::ostringstream json;
@@ -485,7 +509,7 @@ std::string ApiRouter::HandleRequest(const std::string& request) {
     }
 
     // 6. /api/search - Store Search
-    if (request.rfind("GET /api/search?", 0) == 0) {
+    if (RouteIs(request, "GET /api/search")) {
         const std::string q = GetQueryParam(request, "q");
         std::string cc = GetQueryParam(request, "cc");
         if (cc.empty())
@@ -507,7 +531,7 @@ std::string ApiRouter::HandleRequest(const std::string& request) {
     }
 
     // 7. /api/scripts - Script Listing
-    if (request.rfind("GET /api/scripts", 0) == 0) {
+    if (RouteIs(request, "GET /api/scripts")) {
         auto scripts = ScriptManager::ListScripts();
         std::ostringstream json;
         json << "[";
@@ -526,7 +550,7 @@ std::string ApiRouter::HandleRequest(const std::string& request) {
     }
 
     // 8. /api/unlock - Unlock Game & Match Keys
-    if (request.rfind("POST /api/unlock", 0) == 0) {
+    if (RouteIs(request, "POST /api/unlock")) {
         const std::string body = GetRequestBody(request);
         const uint32_t appId = GetBodyAppId(body);
         if (appId == 0) {
@@ -575,7 +599,7 @@ std::string ApiRouter::HandleRequest(const std::string& request) {
     }
 
     // 9. /api/toggle & /api/delete
-    if (request.rfind("POST /api/toggle", 0) == 0) {
+    if (RouteIs(request, "POST /api/toggle")) {
         std::string body = GetRequestBody(request);
         bool ok = false;
         if (!body.empty()) {
@@ -591,7 +615,7 @@ std::string ApiRouter::HandleRequest(const std::string& request) {
         return MakeSuccessResponse(ok);
     }
 
-    if (request.rfind("POST /api/delete", 0) == 0) {
+    if (RouteIs(request, "POST /api/delete")) {
         std::string body = GetRequestBody(request);
         bool ok = false;
         if (!body.empty()) {
@@ -606,7 +630,7 @@ std::string ApiRouter::HandleRequest(const std::string& request) {
     }
 
     // 10. /api/cloud/* - WebDAV Cloud Save Endpoints
-    if (request.rfind("GET /api/cloud/config", 0) == 0) {
+    if (RouteIs(request, "GET /api/cloud/config")) {
         auto cfg = ConfigManager::ReadConfig();
         std::ostringstream json;
         json << "{"
@@ -620,7 +644,7 @@ std::string ApiRouter::HandleRequest(const std::string& request) {
         return MakeHttpResponse(200, "application/json", json.str());
     }
 
-    if (request.rfind("POST /api/cloud/config", 0) == 0) {
+    if (RouteIs(request, "POST /api/cloud/config")) {
         std::string body = GetRequestBody(request);
         bool ok = false;
         if (!body.empty()) {
@@ -665,7 +689,7 @@ std::string ApiRouter::HandleRequest(const std::string& request) {
         return MakeSuccessResponse(ok);
     }
 
-    if (request.rfind("POST /api/cloud/test", 0) == 0) {
+    if (RouteIs(request, "POST /api/cloud/test")) {
         std::string body = GetRequestBody(request);
         WebDavConfig webdav;
         if (!body.empty()) {
@@ -712,18 +736,18 @@ std::string ApiRouter::HandleRequest(const std::string& request) {
         return MakeHttpResponse(200, "application/json", json.str());
     }
 
-    if (request.rfind("POST /api/cloud/backup", 0) == 0) {
+    if (RouteIs(request, "POST /api/cloud/backup")) {
         return HandleCloudOperation(request, CloudSaveManager::BackupAppSaves, "Backup completed",
                                     "No save files found or WebDAV connection failed");
     }
 
-    if (request.rfind("POST /api/cloud/restore", 0) == 0) {
+    if (RouteIs(request, "POST /api/cloud/restore")) {
         return HandleCloudOperation(
             request,
             [](uint32_t appId, const WebDavConfig& cfg) { return CloudSaveManager::RestoreAppSaves(appId, cfg); },
             "Restore completed", "No remote backups found or WebDAV connection failed");
     }
-    if (request.rfind("GET /api/cloud/status", 0) == 0) {
+    if (RouteIs(request, "GET /api/cloud/status")) {
         const uint32_t appId = GetQueryParamUint32(request, "appid");
 
         std::ostringstream json;
@@ -762,7 +786,7 @@ std::string ApiRouter::HandleRequest(const std::string& request) {
         return MakeHttpResponse(200, "application/json", json.str());
     }
     // 16. /api/doctor - System Diagnostics
-    if (request.rfind("GET /api/doctor", 0) == 0) {
+    if (RouteIs(request, "GET /api/doctor")) {
         auto report = Doctor::RunDiagnostics();
         std::ostringstream json;
         json << "{"

@@ -9,10 +9,10 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <mutex>
 #include <regex>
 #include <spdlog/spdlog.h>
 #include <string>
-#include <mutex>
 #include <thread>
 #include <vector>
 

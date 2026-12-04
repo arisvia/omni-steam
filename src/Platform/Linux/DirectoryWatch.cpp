@@ -1,4 +1,5 @@
 #include <atomic>
+#include <filesystem>
 #include <map>
 #include <poll.h>
 #include <string>
@@ -6,7 +7,6 @@
 #include <thread>
 #include <unistd.h>
 #include <vector>
-#include <filesystem>
 
 #include "OmniPlatform/OmniPlatform.h"
 
@@ -76,11 +76,10 @@ bool DirectoryWatch::StartWatch(const std::vector<std::string>& directories, Cal
                                 if (wd >= 0)
                                     watchDescriptors[wd] = fullPath;
                                 std::error_code ec;
-                                for (const auto& sub :
-                                     std::filesystem::recursive_directory_iterator(fullPath, ec)) {
+                                for (const auto& sub : std::filesystem::recursive_directory_iterator(fullPath, ec)) {
                                     if (sub.is_directory(ec)) {
-                                        int swd = inotify_add_watch(g_inotifyFd,
-                                                                    sub.path().generic_string().c_str(), kMask);
+                                        int swd =
+                                            inotify_add_watch(g_inotifyFd, sub.path().generic_string().c_str(), kMask);
                                         if (swd >= 0)
                                             watchDescriptors[swd] = sub.path().generic_string();
                                     }

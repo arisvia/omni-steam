@@ -127,8 +127,8 @@ FillInAppOverview = { rva = "0x3000", source = "derived:ui-dual-chain" }
     const std::string clientName = "steamclient.so";
     const std::string uiName = "steamui.so";
 #endif
-    OMNI_CHECK(PatternLoader::ApplySignatureDocumentText(clientDoc, clientBase, "1111111111111111", false,
-                                                         clientName) == 1);
+    OMNI_CHECK(
+        PatternLoader::ApplySignatureDocumentText(clientDoc, clientBase, "1111111111111111", false, clientName) == 1);
     OMNI_CHECK(PatternLoader::GetFunctionAddress("BBuildAndAsyncSendFrame") == clientBase + 0x1000);
 
     // The steamui document applies its own FillInAppOverview but must skip the
