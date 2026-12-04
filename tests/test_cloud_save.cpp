@@ -199,8 +199,8 @@ void TestRemoteCacheUfsResolution() {
     std::ofstream out2(appUserData2 + "/remotecache.vdf");
     out2 << "\"999999\"\n{\n\t\"savegame.sav\"\n\t{\n\t\t\"root\"\t\t\"0\"\n\t}\n}\n";
     out2.close();
-    Manager::SavePathResolver::ParseRemoteCacheLocations(appUserData2 + "/remotecache.vdf", 999999, steamDir,
-                                                         "777777", locations);
+    Manager::SavePathResolver::ParseRemoteCacheLocations(appUserData2 + "/remotecache.vdf", 999999, steamDir, "777777",
+                                                         locations);
     OMNI_CHECK(locations.size() == 2);
     OMNI_CHECK(locations[0].key != locations[1].key);
 
@@ -661,11 +661,9 @@ void TestMultiLocationBackupRestoreRoundTrip() {
         std::ofstream out3(locA / "root.sav", std::ios::binary);
         out3 << "ROOT_FROM_A";
     }
-    std::vector<Manager::SaveLocation> fakeLocations = {
-        {appId, locA.generic_string(), "Fake A", true, "loc_a"},
-        {appId, locB.generic_string(), "Fake B", true, "loc_b"}};
-    Manager::CloudSaveManager::SetLocationProviderForTests(
-        [fakeLocations](uint32_t) { return fakeLocations; });
+    std::vector<Manager::SaveLocation> fakeLocations = {{appId, locA.generic_string(), "Fake A", true, "loc_a"},
+                                                        {appId, locB.generic_string(), "Fake B", true, "loc_b"}};
+    Manager::CloudSaveManager::SetLocationProviderForTests([fakeLocations](uint32_t) { return fakeLocations; });
 
     const fs::path backupRoot = fs::path(Manager::CloudSaveManager::GetLocalBackupDirectory(appId));
     fs::remove_all(backupRoot);
@@ -757,8 +755,7 @@ void TestLegacyFlatBackupRestore() {
     std::vector<Manager::SaveLocation> fakeLocations = {
         {appId, missingDir.generic_string(), "Missing", false, "ghost_key"},
         {appId, liveDir.generic_string(), "Live", true, "live_key"}};
-    Manager::CloudSaveManager::SetLocationProviderForTests(
-        [fakeLocations](uint32_t) { return fakeLocations; });
+    Manager::CloudSaveManager::SetLocationProviderForTests([fakeLocations](uint32_t) { return fakeLocations; });
 
     Manager::WebDavConfig emptyCfg;
     OMNI_CHECK(Manager::CloudSaveManager::RestoreAppSaves(appId, emptyCfg));
@@ -778,14 +775,13 @@ void TestPruneTimestamps() {
     // Fewer than / exactly keep entries: nothing to delete.
     OMNI_CHECK(PruneTimestamps({}, 5).empty());
     OMNI_CHECK(PruneTimestamps({"20250101_000000"}, 5).empty());
-    const std::vector<std::string> five = {"20250105_000000", "20250101_000000", "20250103_000000",
-                                           "20250102_000000", "20250104_000000"};
+    const std::vector<std::string> five = {"20250105_000000", "20250101_000000", "20250103_000000", "20250102_000000",
+                                           "20250104_000000"};
     OMNI_CHECK(PruneTimestamps(five, 5).empty());
 
     // Eight unsorted timestamps: the three oldest are doomed, newest-first order.
-    const std::vector<std::string> eight = {"20250103_000000", "20250108_000000", "20250101_000000",
-                                            "20250106_000000", "20250102_000000", "20250107_000000",
-                                            "20250104_000000", "20250105_000000"};
+    const std::vector<std::string> eight = {"20250103_000000", "20250108_000000", "20250101_000000", "20250106_000000",
+                                            "20250102_000000", "20250107_000000", "20250104_000000", "20250105_000000"};
     const auto doomed = PruneTimestamps(eight, 5);
     OMNI_CHECK(doomed.size() == 3);
     OMNI_CHECK(doomed[0] == "20250103_000000");

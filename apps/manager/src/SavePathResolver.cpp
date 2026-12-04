@@ -1,15 +1,15 @@
 #include "SavePathResolver.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <regex>
+#include <set>
 #include <spdlog/spdlog.h>
 #include <string>
 #include <vector>
-#include <algorithm>
-#include <set>
 
 #include "OmniPlatform/OmniPlatform.h"
 
@@ -328,10 +328,8 @@ std::vector<SaveLocation> SavePathResolver::LocateSaveDirectories(uint32_t appId
                     loc.path = fullSub;
                     loc.description = desc;
                     loc.exists = true;
-                    const std::string subKey =
-                        SanitizeKeyComponent(OmniPlatform::Encoding::ToLower(sub.substr(1)));
-                    addLocation(std::move(loc),
-                                "proton_" + fs::path(libRoot).filename().string() + "_" + subKey, "");
+                    const std::string subKey = SanitizeKeyComponent(OmniPlatform::Encoding::ToLower(sub.substr(1)));
+                    addLocation(std::move(loc), "proton_" + fs::path(libRoot).filename().string() + "_" + subKey, "");
                 }
             }
         }
