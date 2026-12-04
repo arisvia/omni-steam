@@ -17,6 +17,10 @@ __pycache__/
 *.exe
 *.obj
 
+# Decky plugin build artifacts
+node_modules/
+plugins/decky-omnisteam/dist/
+
 # Debug dumps
 dump*.txt
 

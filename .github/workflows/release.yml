@@ -121,12 +121,21 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Build Decky Plugin
+        run: |
+          cd plugins/decky-omnisteam
+          npm install --no-audit --no-fund
+          npm run build
       - name: Package Decky Plugin
         run: |
           mkdir -p packages
-          if [ -d "plugins/decky-omnisteam" ]; then
-            (cd plugins/decky-omnisteam && zip -r "../../packages/decky-omnisteam.zip" . -x "*.git*" -x "node_modules/*")
-          fi
+          # Ship the built bundle + manifests, not the TypeScript sources:
+          # Decky Loader loads dist/index.js (package.json "main").
+          cd plugins/decky-omnisteam
+          zip -r "../../packages/decky-omnisteam.zip" plugin.json package.json dist
       - name: Upload Decky Package
         uses: actions/upload-artifact@v7
         with:

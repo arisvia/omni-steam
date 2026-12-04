@@ -39,6 +39,12 @@ void TestDeckyPluginSchema() {
     OMNI_CHECK(!content.empty());
     OMNI_CHECK(content.find("\"name\": \"OmniSteam\"") != std::string::npos);
     OMNI_CHECK(content.find("\"api_version\": 2") != std::string::npos);
+    // The release zip ships dist/index.js (package.json "main"); a source-only
+    // package would load nothing in Decky Loader. Pin the real build contract.
+    const std::string pkg = ReadTestFile(ResolvePath("plugins/decky-omnisteam/package.json"));
+    OMNI_CHECK(pkg.find("\"main\": \"dist/index.js\"") != std::string::npos);
+    OMNI_CHECK(pkg.find("rollup -c") != std::string::npos);
+    OMNI_CHECK(FindFile("plugins/decky-omnisteam/rollup.config.mjs"));
     std::cout << "[PASS] TestDeckyPluginSchema\n";
 }
 

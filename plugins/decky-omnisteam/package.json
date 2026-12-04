@@ -5,7 +5,21 @@
   "author": "arisvia",
   "main": "dist/index.js",
   "scripts": {
-    "build": "echo 'Decky plugin build'"
+    "build": "rollup -c",
+    "watch": "rollup -c -w"
   },
-  "dependencies": {}
+  "devDependencies": {
+    "@rollup/plugin-commonjs": "^26.0.1",
+    "@rollup/plugin-json": "^6.1.0",
+    "@rollup/plugin-node-resolve": "^15.2.3",
+    "@rollup/plugin-replace": "^5.0.7",
+    "@rollup/plugin-typescript": "^11.1.6",
+    "decky-frontend-lib": "^3.25.0",
+    "react-icons": "^5.2.1",
+    "rollup": "^4.18.0",
+    "tslib": "^2.6.3",
+    "typescript": "^5.5.3",
+    "@types/react": "^18.3.3",
+    "react": "^18.3.1"
+  }
 }
