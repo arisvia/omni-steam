@@ -50,7 +50,7 @@ void ApplyTlsVerification(HINTERNET hRequest, INTERNET_SCHEME scheme) {
 }
 } // namespace
 
-bool DirectoryWatch::StartWatch(const std::vector<std::string>& directories, Callback onChange) {
+bool DirectoryWatch::StartWatch(const std::vector<std::string>& directories, const Callback& onChange) {
     if (directories.empty() || !onChange || g_watchRunning.load())
         return false;
 

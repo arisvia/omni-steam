@@ -19,7 +19,7 @@ std::atomic<bool> g_watching{false};
 std::thread g_watchThread;
 } // namespace
 
-bool DirectoryWatch::StartWatch(const std::vector<std::string>& directories, Callback onChange) {
+bool DirectoryWatch::StartWatch(const std::vector<std::string>& directories, const Callback& onChange) {
     if (directories.empty() || !onChange || g_watching.load())
         return false;
 

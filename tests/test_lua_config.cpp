@@ -242,11 +242,17 @@ void TestRuntimeSetterEraseSemantics() {
 } // namespace
 
 int main() {
-    TestParseSemantics();
-    TestSandboxedEnvironment();
-    TestTicketStatements();
-    TestReloadSnapshotSwap();
-    TestConcurrentReadersSeeWholeSnapshots();
-    TestRuntimeSetterEraseSemantics();
+    try {
+        TestParseSemantics();
+        TestSandboxedEnvironment();
+        TestTicketStatements();
+        TestReloadSnapshotSwap();
+        TestConcurrentReadersSeeWholeSnapshots();
+        TestRuntimeSetterEraseSemantics();
+    } catch (const std::exception& e) {
+        // A throwing helper is a test failure, never a silent terminate.
+        std::fprintf(stderr, "[FAIL] unexpected exception: %s\n", e.what());
+        return 1;
+    }
     return 0;
 }

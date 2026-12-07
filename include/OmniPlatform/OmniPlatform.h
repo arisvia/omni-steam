@@ -55,7 +55,7 @@ public:
 class DirectoryWatch {
 public:
     using Callback = std::function<void(const std::string& filepath, bool isDirectory)>;
-    static bool StartWatch(const std::vector<std::string>& directories, Callback onChange);
+    static bool StartWatch(const std::vector<std::string>& directories, const Callback& onChange);
     static void StopWatch();
 };
 

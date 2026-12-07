@@ -18,7 +18,7 @@ std::thread g_watchThread;
 int g_inotifyFd = -1;
 } // namespace
 
-bool DirectoryWatch::StartWatch(const std::vector<std::string>& directories, Callback onChange) {
+bool DirectoryWatch::StartWatch(const std::vector<std::string>& directories, const Callback& onChange) {
     if (g_watching.load())
         return true;
     g_inotifyFd = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);

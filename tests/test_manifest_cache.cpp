@@ -54,7 +54,9 @@ int RunSelfMode(const std::string& selfPath, const std::string& mode, const fs::
     // cmd.exe rejects that, so hand the child an absolute native path.
     const fs::path self = fs::absolute(selfPath).make_preferred();
     const std::string cmd = "\"" + self.string() + "\" " + mode;
-    const int rc = std::system(cmd.c_str());
+    // Re-running this very test binary in a child is the point of the mode
+    // harness; the command line is fully self-built from our own argv[0].
+    const int rc = std::system(cmd.c_str()); // NOLINT(bugprone-command-processor)
 #ifdef _WIN32
     return rc; // cmd.exe propagates the child's exit code directly
 #else
@@ -273,21 +275,31 @@ int ChildMode(const std::string& mode) {
 int main(int argc, char** argv) {
     g_selfPath = argv[0];
     if (argc > 1) {
-        return ChildMode(argv[1]);
+        try {
+            return ChildMode(argv[1]);
+        } catch (const std::exception& e) {
+            std::fprintf(stderr, "[FAIL] child mode exception: %s\n", e.what());
+            return 1;
+        }
     }
-    // Sandbox the disk cache for the whole parent run: appends from the
-    // in-memory tests must never touch the user's real cache directory.
-    ScopedTempDir cache("omni_manifest_parent");
-    ScopedEnv env("OMNISTEAM_CACHE_DIR", cache.path().generic_string());
+    try {
+        // Sandbox the disk cache for the whole parent run: appends from the
+        // in-memory tests must never touch the user's real cache directory.
+        ScopedTempDir cache("omni_manifest_parent");
+        ScopedEnv env("OMNISTEAM_CACHE_DIR", cache.path().generic_string());
 
-    const std::string selfPath = argv[0];
-    TestStoreAndPositiveLookup();
-    TestNegativeCacheGatesFetch();
-    TestDiskAppendFormat(selfPath);
-    TestCraftedFileLoadsBeyondCount(selfPath);
-    TestMalformedDiskFileRejected(selfPath);
-    TestOversizedFileTriggersRewrite();
-    TestConcurrentStoreIntegrity();
-    TestLuaManifestOverride();
+        TestStoreAndPositiveLookup();
+        TestNegativeCacheGatesFetch();
+        TestDiskAppendFormat(g_selfPath);
+        TestCraftedFileLoadsBeyondCount(g_selfPath);
+        TestMalformedDiskFileRejected(g_selfPath);
+        TestOversizedFileTriggersRewrite();
+        TestConcurrentStoreIntegrity();
+        TestLuaManifestOverride();
+    } catch (const std::exception& e) {
+        // A throwing helper is a test failure, never a silent terminate.
+        std::fprintf(stderr, "[FAIL] unexpected exception: %s\n", e.what());
+        return 1;
+    }
     return 0;
 }

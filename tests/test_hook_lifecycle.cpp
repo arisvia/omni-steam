@@ -188,30 +188,37 @@ void TestAttachDetachRoundTrip() {
 } // namespace
 
 int main() {
-    // Sandbox every path the install pass touches (Lua dirs, caches, logs).
-    ScopedTempDir sandbox("omni_hook_lifecycle");
-    ScopedEnv configEnv("OMNISTEAM_CONFIG_DIR", sandbox.path().generic_string());
-    ScopedEnv cacheEnv("OMNISTEAM_CACHE_DIR", (sandbox.path() / "cache").generic_string());
-    ScopedEnv homeEnv("HOME", sandbox.path().generic_string());
+    try {
+        // Sandbox every path the install pass touches (Lua dirs, caches, logs).
+        ScopedTempDir sandbox("omni_hook_lifecycle");
+        ScopedEnv configEnv("OMNISTEAM_CONFIG_DIR", sandbox.path().generic_string());
+        ScopedEnv cacheEnv("OMNISTEAM_CACHE_DIR", (sandbox.path() / "cache").generic_string());
+        ScopedEnv homeEnv("HOME", sandbox.path().generic_string());
 #ifdef _WIN32
-    ScopedEnv appDataEnv("APPDATA", sandbox.path().generic_string());
-    ScopedEnv localEnv("LOCALAPPDATA", sandbox.path().generic_string());
+        ScopedEnv appDataEnv("APPDATA", sandbox.path().generic_string());
+        ScopedEnv localEnv("LOCALAPPDATA", sandbox.path().generic_string());
 #endif
-    // Load an explicit empty config: Hooks_Manifest::Install iterates the Lua
-    // manifest map (empty here), and no preset may trigger network access.
-    const fs::path configPath = sandbox.path() / "omnisteam.toml";
-    {
-        std::ofstream out(configPath);
-        out << "[stats]\nenable_api = false\n";
-    }
-    Config::Load(configPath.generic_string());
-    LuaConfig::ReloadDirectories(std::vector<std::string>{});
+        // Load an explicit empty config: Hooks_Manifest::Install iterates the Lua
+        // manifest map (empty here), and no preset may trigger network access.
+        const fs::path configPath = sandbox.path() / "omnisteam.toml";
+        {
+            std::ofstream out(configPath);
+            out << "[stats]\nenable_api = false\n";
+        }
+        Config::Load(configPath.generic_string());
+        LuaConfig::ReloadDirectories(std::vector<std::string>{});
 
-    TestInstallWithoutClientReportsAllInactive();
-    TestInstallIsIdempotent();
-    TestUninstallWithoutInstallIsSafe();
-    TestReinstallAfterUninstall();
-    TestDetourTransactionContract();
-    TestAttachDetachRoundTrip();
+        TestInstallWithoutClientReportsAllInactive();
+        TestInstallIsIdempotent();
+        TestUninstallWithoutInstallIsSafe();
+        TestReinstallAfterUninstall();
+        TestDetourTransactionContract();
+        TestAttachDetachRoundTrip();
+    } catch (const std::exception& e) {
+        // A throwing helper (incl. fs path conversion) is a test failure,
+        // never a silent terminate.
+        std::fprintf(stderr, "[FAIL] unexpected exception: %s\n", e.what());
+        return 1;
+    }
     return 0;
 }
