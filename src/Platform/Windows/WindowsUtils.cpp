@@ -54,34 +54,39 @@ bool DirectoryWatch::StartWatch(const std::vector<std::string>& directories, Cal
     if (directories.empty() || !onChange || g_watchRunning.load())
         return false;
 
-    g_watchRunning.store(true);
-    std::thread([directories, onChange]() {
-        std::vector<HANDLE> changeHandles;
-        for (const auto& dir : directories) {
-            if (fs::exists(dir)) {
-                std::wstring wDir = Encoding::Utf8ToWide(dir);
-                HANDLE hChange = FindFirstChangeNotificationW(
-                    wDir.c_str(), TRUE, FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_LAST_WRITE);
-                if (hChange != INVALID_HANDLE_VALUE) {
-                    changeHandles.push_back(hChange);
-                }
+    // Register the change handles on the CALLER's thread: a watch started and
+    // immediately followed by a file edit must not lose that edit to thread
+    // startup latency, and a failed registration must report false instead of
+    // an optimistic true. Handles stay aligned with the directories that
+    // actually registered, so the wait index maps back to the right root.
+    std::vector<HANDLE> changeHandles;
+    std::vector<std::string> watchedDirs;
+    for (const auto& dir : directories) {
+        if (fs::exists(dir)) {
+            std::wstring wDir = Encoding::Utf8ToWide(dir);
+            HANDLE hChange = FindFirstChangeNotificationW(wDir.c_str(), TRUE,
+                                                          FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_LAST_WRITE);
+            if (hChange != INVALID_HANDLE_VALUE) {
+                changeHandles.push_back(hChange);
+                watchedDirs.push_back(dir);
             }
         }
+    }
+    if (changeHandles.empty()) {
+        return false;
+    }
 
-        if (changeHandles.empty()) {
-            g_watchRunning.store(false);
-            return;
-        }
-
+    g_watchRunning.store(true);
+    std::thread([watchedDirs, onChange, changeHandles]() {
         while (g_watchRunning.load()) {
             DWORD waitStatus =
-                WaitForMultipleObjects(static_cast<DWORD>(changeHandles.size()), changeHandles.data(), FALSE, 1000);
+                WaitForMultipleObjects(static_cast<DWORD>(changeHandles.size()), changeHandles.data(), FALSE, 200);
             if (waitStatus >= WAIT_OBJECT_0 && waitStatus < WAIT_OBJECT_0 + changeHandles.size()) {
                 size_t idx = waitStatus - WAIT_OBJECT_0;
                 // Re-scan recursively: LuaConfig parses subdirectories too, so a
                 // nested script edit must trigger the same hot reload.
                 try {
-                    for (const auto& entry : fs::recursive_directory_iterator(directories[idx])) {
+                    for (const auto& entry : fs::recursive_directory_iterator(watchedDirs[idx])) {
                         if (entry.is_regular_file()) {
                             onChange(entry.path().generic_string(), false);
                         }
@@ -103,6 +108,10 @@ bool DirectoryWatch::StartWatch(const std::vector<std::string>& directories, Cal
 
 void DirectoryWatch::StopWatch() {
     g_watchRunning.store(false);
+    // The detached thread owns the handles; give its bounded wait loop time
+    // to observe the flag and close them before a caller re-arms the watch.
+    // (POSIX backends join their thread; Windows cannot join a detached one.)
+    Sleep(250);
 }
 
 namespace {
