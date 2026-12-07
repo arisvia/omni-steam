@@ -30,6 +30,7 @@
 #include "Hook/HookMacros.h"
 #include "Hook/HookStatus.h"
 #include "Hook/Hooks_Misc.h"
+#include "Hook/NetPacketLogic.h"
 
 namespace {
 
@@ -122,54 +123,10 @@ void PushBounded(std::deque<std::vector<uint8_t>>& queue, std::mutex& mutex, std
         queue.push_back(std::move(frame));
 }
 
-bool ParseProtoHeader(const uint8_t* pHdr, uint32_t cbHdr, uint64_t& jobid_source, uint64_t& jobid_target,
-                      std::string& target_job_name) {
-    jobid_source = 0;
-    jobid_target = 0;
-    target_job_name.clear();
-
-    // Best-effort like the historical loop: a truncated tail keeps whatever
-    // fields were already decoded (jobids default to 0, routing then misses).
-    ProtoFields::Walker walker(pHdr, cbHdr);
-    ProtoFields::FieldSpan f;
-    while (walker.Next(f)) {
-        if (f.field == 10 && (f.wire == ProtoFields::WireVarint || f.wire == ProtoFields::WireFixed64)) {
-            if (f.wire == ProtoFields::WireVarint)
-                jobid_source = f.payloadSize;
-            else
-                std::memcpy(&jobid_source, f.payload, 8);
-        } else if (f.field == 11 && (f.wire == ProtoFields::WireVarint || f.wire == ProtoFields::WireFixed64)) {
-            if (f.wire == ProtoFields::WireVarint)
-                jobid_target = f.payloadSize;
-            else
-                std::memcpy(&jobid_target, f.payload, 8);
-        } else if (f.field == 12 && f.wire == ProtoFields::WireLengthDelim) {
-            target_job_name.assign(reinterpret_cast<const char*>(f.payload), static_cast<size_t>(f.payloadSize));
-        }
-    }
-    return true;
-}
-
-bool ParseManifestRequest(const uint8_t* pBody, uint32_t cbBody, uint32_t& appId, uint32_t& depotId,
-                          uint64_t& manifestId) {
-    appId = 0;
-    depotId = 0;
-    manifestId = 0;
-
-    ProtoFields::Walker walker(pBody, cbBody);
-    ProtoFields::FieldSpan f;
-    while (walker.Next(f)) {
-        if (f.wire != ProtoFields::WireVarint)
-            continue;
-        if (f.field == 1)
-            appId = static_cast<uint32_t>(f.payloadSize);
-        else if (f.field == 2)
-            depotId = static_cast<uint32_t>(f.payloadSize);
-        else if (f.field == 3)
-            manifestId = f.payloadSize;
-    }
-    return depotId != 0 && manifestId != 0;
-}
+// Parsers live in NetPacketLogic (hook-free, unit-tested); pull them in
+// under the historical names so call sites below stay unchanged.
+using NetPacketLogic::ParseManifestRequest;
+using NetPacketLogic::ParseProtoHeader;
 
 // Assembles a replacement frame into the packet pool. eMsg carries the
 // proto flag already; header bytes are preserved verbatim.
@@ -606,10 +563,8 @@ void HandleEncryptedAppTicketResponse(const uint8_t* pHdr, uint32_t cbHdr, const
 // ClientGamesPlayed, captures our own PersonaState pushes as templates, and
 // injects game_played_app_id + rich_presence KVs so the friends list shows
 // unlocked titles. All protobuf work uses the zero-dependency ProtoFields.
-struct RPKv {
-    std::string key;
-    std::string value;
-};
+// KV pairs come from NetPacketLogic (hook-free, unit-tested).
+using RPKv = std::pair<std::string, std::string>;
 
 AppId_t g_RPPlayingAppId = 0;
 uint64_t g_RPLocalSteamId = 0;
@@ -629,73 +584,8 @@ uint64_t GetProtoHeaderSteamId(const uint8_t* pHdr, uint32_t cbHdr) {
     return *value;
 }
 
-// Steam binary KV1 walker: 0x00 struct-start, 0x01 string KV, 0x08 struct-end.
-void ExtractStringKVs(const uint8_t* data, uint32_t size, std::vector<RPKv>& out) {
-    uint32_t pos = 0;
-    int depth = 0;
-    auto readCStr = [&](std::string& s) -> bool {
-        uint32_t start = pos;
-        while (pos < size && data[pos] != 0)
-            ++pos;
-        if (pos >= size)
-            return false;
-        s.assign(reinterpret_cast<const char*>(data + start), pos - start);
-        ++pos;
-        return true;
-    };
-    while (pos < size) {
-        uint8_t type = data[pos++];
-        if (type == 0x08) {
-            if (depth > 0) {
-                --depth;
-                continue;
-            }
-            break;
-        }
-        if (type == 0x00) {
-            std::string name;
-            if (!readCStr(name))
-                return;
-            ++depth;
-        } else if (type == 0x01) {
-            RPKv kv;
-            if (!readCStr(kv.key) || !readCStr(kv.value))
-                return;
-            out.push_back(std::move(kv));
-        } else {
-            return;
-        }
-    }
-}
-
-// Topmost = tail of the games_played vector (mirrors Steam's banner logic).
-AppId_t ParseGamesPlayedTopmost(const uint8_t* pBody, uint32_t cbBody) {
-    AppId_t topmost = 0;
-    ProtoFields::Walker walker(pBody, cbBody);
-    ProtoFields::FieldSpan f;
-    while (walker.Next(f)) {
-        if (f.field == 1 && f.wire == ProtoFields::WireLengthDelim) {
-            // GamePlayed.game_id = 2 (fixed64); field 1 is steam_id_gs.
-            auto gameId = ProtoFields::GetScalarField(f.payload, static_cast<uint32_t>(f.payloadSize), 2);
-            if (gameId)
-                topmost = static_cast<AppId_t>(*gameId & 0xFFFFFFFFull);
-        }
-    }
-    return topmost;
-}
-
-std::vector<RPKv> ParseRPUploadKVs(const uint8_t* pBody, uint32_t cbBody) {
-    std::vector<RPKv> out;
-    // CMsgClientRichPresenceUpload.rich_presence_kv = 1 (bytes)
-    ProtoFields::Walker walker(pBody, cbBody);
-    ProtoFields::FieldSpan f;
-    while (walker.Next(f)) {
-        if (f.field == 1 && f.wire == ProtoFields::WireLengthDelim) {
-            ExtractStringKVs(f.payload, static_cast<uint32_t>(f.payloadSize), out);
-        }
-    }
-    return out;
-}
+using NetPacketLogic::ParseGamesPlayedTopmost;
+using NetPacketLogic::ParseRPUploadKVs;
 
 void AppendKVField(std::vector<uint8_t>& friendMsg, uint32_t field, const std::string& key, const std::string& value) {
     std::vector<uint8_t> kv;
@@ -739,7 +629,7 @@ std::optional<std::vector<uint8_t>> PatchPersonaStateBody(const std::vector<uint
                     ProtoFields::AppendVarintField(*pruned, kFriendFieldGamePlayedAppId, appid);
                     ProtoFields::AppendFixed64Field(*pruned, kFriendFieldGameId, appid);
                     for (const auto& kv : kvs) {
-                        AppendKVField(*pruned, kFriendFieldRichPresence, kv.key, kv.value);
+                        AppendKVField(*pruned, kFriendFieldRichPresence, kv.first, kv.second);
                     }
                 }
                 ProtoFields::AppendBytesField(out, kPersonaFieldFriends, *pruned);
