@@ -21,6 +21,7 @@
 //    call here), so /api/status stays offline.
 
 #include "ApiRouter.h"
+#include "Autostart.h"
 #include "ConfigManager.h"
 #include "DepotKeyStore.h"
 #include "ScriptManager.h"
@@ -173,6 +174,17 @@ void TestStaticRoot() {
     const std::string index = ApiRouter::HandleRequest(Req("GET", "/index.html"));
     OMNI_CHECK(StatusCode(index) == 200);
     OMNI_CHECK(HasHeader(index, "Content-Type: text/html"));
+
+    // Settings panel contract: the autostart/cloud toggles and their handlers
+    // ship in the dashboard, wired to the real API routes (bilingual keys).
+    const std::string html = ResponseBody(resp);
+    OMNI_CHECK(html.find("id=\"settingsModal\"") != std::string::npos);
+    OMNI_CHECK(html.find("id=\"autostartEnabled\"") != std::string::npos);
+    OMNI_CHECK(html.find("toggleAutostart") != std::string::npos);
+    OMNI_CHECK(html.find("toggleCloudSync") != std::string::npos);
+    OMNI_CHECK(html.find("/api/autostart") != std::string::npos);
+    OMNI_CHECK(html.find("autostartEnable:") != std::string::npos);
+    OMNI_CHECK(html.find("openSettingsModal") != std::string::npos);
     std::cout << "[PASS] TestStaticRoot\n";
 }
 
@@ -346,6 +358,47 @@ void TestCloudTestValidation() {
     std::cout << "[PASS] TestCloudTestValidation\n";
 }
 
+void TestAutostartRoute(const fs::path& tempRoot) {
+    // Redirect the registration backend so the suite never touches the real
+    // HKCU Run key / ~/.config/autostart.
+    const fs::path backendDir = tempRoot / "autostart-backend";
+    Manager::Autostart::SetBackendDirectoryForTests(backendDir.generic_string());
+
+    // Fresh backend: disabled.
+    const std::string initial = ApiRouter::HandleRequest(Req("GET", "/api/autostart"));
+    OMNI_CHECK(StatusCode(initial) == 200);
+    OMNI_CHECK(ResponseBody(initial) == "{\"enabled\":false}");
+
+    // Missing/invalid body: 400, backend untouched.
+    OMNI_CHECK(StatusCode(ApiRouter::HandleRequest(Req("POST", "/api/autostart", ""))) == 400);
+    OMNI_CHECK(StatusCode(ApiRouter::HandleRequest(Req("POST", "/api/autostart", "{}"))) == 400);
+    OMNI_CHECK(StatusCode(ApiRouter::HandleRequest(Req("POST", "/api/autostart", "{\"enabled\":\"yes\"}"))) == 400);
+    OMNI_CHECK(!Manager::Autostart::IsEnabled());
+
+    // Enable: entry written, response reflects the real OS state.
+    const std::string on = ApiRouter::HandleRequest(Req("POST", "/api/autostart", "{\"enabled\":true}"));
+    OMNI_CHECK(StatusCode(on) == 200);
+    OMNI_CHECK(ResponseBody(on) == "{\"success\":true,\"enabled\":true}");
+    OMNI_CHECK(Manager::Autostart::IsEnabled());
+    const std::string entry = ReadTestFile(backendDir / "omnisteam-autostart.txt");
+    OMNI_CHECK(entry.find(" daemon") != std::string::npos);
+    OMNI_CHECK(entry.find('"') != std::string::npos); // quoted exe path
+
+    // GET reflects it; disable removes it; disabling twice stays successful.
+    OMNI_CHECK(ResponseBody(ApiRouter::HandleRequest(Req("GET", "/api/autostart"))) == "{\"enabled\":true}");
+    const std::string off = ApiRouter::HandleRequest(Req("POST", "/api/autostart", "{\"enabled\":false}"));
+    OMNI_CHECK(ResponseBody(off) == "{\"success\":true,\"enabled\":false}");
+    OMNI_CHECK(!Manager::Autostart::IsEnabled());
+    OMNI_CHECK(ResponseBody(ApiRouter::HandleRequest(Req("POST", "/api/autostart", "{\"enabled\":false}"))) ==
+               "{\"success\":true,\"enabled\":false}");
+
+    // Route boundary: /api/autostartfoo must 404.
+    OMNI_CHECK(StatusCode(ApiRouter::HandleRequest(Req("GET", "/api/autostartfoo"))) == 404);
+
+    Manager::Autostart::SetBackendDirectoryForTests("");
+    std::cout << "[PASS] TestAutostartRoute\n";
+}
+
 void TestUnknownRoutes() {
     OMNI_CHECK(StatusCode(ApiRouter::HandleRequest(Req("GET", "/api/nope"))) == 404);
     OMNI_CHECK(StatusCode(ApiRouter::HandleRequest(Req("POST", "/api/nope", "{}"))) == 404);
@@ -360,33 +413,41 @@ void TestUnknownRoutes() {
 } // namespace
 
 int main() {
-    // Guard the cwd-priority config lookup before touching anything.
-    if (fs::exists("omnisteam.toml") || fs::exists("config/omnisteam.toml")) {
-        std::fprintf(stderr, "[FAIL] cwd contains omnisteam.toml (or config/omnisteam.toml); "
-                             "it would shadow OMNISTEAM_CONFIG_DIR. Remove it from the test cwd.\n");
+    try {
+        // Guard the cwd-priority config lookup before touching anything.
+        if (fs::exists("omnisteam.toml") || fs::exists("config/omnisteam.toml")) {
+            std::fprintf(stderr, "[FAIL] cwd contains omnisteam.toml (or config/omnisteam.toml); "
+                                 "it would shadow OMNISTEAM_CONFIG_DIR. Remove it from the test cwd.\n");
+            return 1;
+        }
+
+        ScopedTempDir tempRoot("test_omnisteam_api_router");
+        ScopedEnv configEnv("OMNISTEAM_CONFIG_DIR", tempRoot.path().generic_string());
+        ScopedEnv cacheEnv("OMNISTEAM_CACHE_DIR", (tempRoot.path() / "cache").generic_string());
+        const fs::path configDir = tempRoot.path();
+
+        // The token is latched by a function-local static on the first
+        // HandleRequest call, so it MUST be on disk before any request is routed.
+        WriteConfig(configDir, "[webui]\ntoken = \"sekrit\"\n");
+
+        TestResponseFraming();
+        TestTokenGate();
+        TestOriginGate();
+        TestStaticRoot();
+        TestStatusRoute();
+        TestScriptsRoute(tempRoot.path());
+        TestUnlockValidation();
+        TestToggleDeleteGuards(tempRoot.path());
+        TestCloudConfig(configDir);
+        TestCloudTestValidation();
+        TestAutostartRoute(tempRoot.path());
+        TestUnknownRoutes();
+    } catch (const std::exception& e) {
+        // A throwing helper (incl. fs path conversion) is a test failure,
+        // never a silent terminate.
+        std::fprintf(stderr, "[FAIL] unexpected exception: %s\n", e.what());
         return 1;
     }
-
-    ScopedTempDir tempRoot("test_omnisteam_api_router");
-    ScopedEnv configEnv("OMNISTEAM_CONFIG_DIR", tempRoot.path().generic_string());
-    ScopedEnv cacheEnv("OMNISTEAM_CACHE_DIR", (tempRoot.path() / "cache").generic_string());
-    const fs::path configDir = tempRoot.path();
-
-    // The token is latched by a function-local static on the first
-    // HandleRequest call, so it MUST be on disk before any request is routed.
-    WriteConfig(configDir, "[webui]\ntoken = \"sekrit\"\n");
-
-    TestResponseFraming();
-    TestTokenGate();
-    TestOriginGate();
-    TestStaticRoot();
-    TestStatusRoute();
-    TestScriptsRoute(tempRoot.path());
-    TestUnlockValidation();
-    TestToggleDeleteGuards(tempRoot.path());
-    TestCloudConfig(configDir);
-    TestCloudTestValidation();
-    TestUnknownRoutes();
 
     std::cout << "All ApiRouter tests passed.\n";
     return 0;

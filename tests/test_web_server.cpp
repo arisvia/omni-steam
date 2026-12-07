@@ -182,8 +182,10 @@ void RoundTripOk() {
 
 void TestStartStopLifecycle() {
     OMNI_CHECK(!Manager::WebServer::IsRunning());
+    OMNI_CHECK(Manager::WebServer::GetPort() == 0); // stopped: no bound port
     OMNI_CHECK(Manager::WebServer::Start("127.0.0.1", TestPort()));
     OMNI_CHECK(Manager::WebServer::IsRunning());
+    OMNI_CHECK(Manager::WebServer::GetPort() == TestPort());
     // Start while running is an idempotent no-op returning true.
     OMNI_CHECK(Manager::WebServer::Start("127.0.0.1", TestPort()));
     OMNI_CHECK(Manager::WebServer::IsRunning());

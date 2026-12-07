@@ -433,6 +433,7 @@ set(MANAGER_SOURCES
     apps/manager/src/DenuvoImporter.cpp
     apps/manager/src/Doctor.cpp
     apps/manager/src/DaemonService.cpp
+    apps/manager/src/Autostart.cpp
 )
 add_executable(omnisteam_cli ${MANAGER_SOURCES})
 omni_apply_strict_warnings(omnisteam_cli)
@@ -531,7 +532,7 @@ if(BUILD_TESTS)
         apps/manager/src/SteamApi.cpp apps/manager/src/CoreInstaller.cpp apps/manager/src/DepotKeyStore.cpp
         apps/manager/src/Doctor.cpp apps/manager/src/DenuvoImporter.cpp apps/manager/src/SteamLauncher.cpp
         apps/manager/src/CloudSaveManager.cpp apps/manager/src/SavePathResolver.cpp apps/manager/src/WebDavClient.cpp
-        apps/manager/src/StaticAssets.cpp)
+        apps/manager/src/StaticAssets.cpp apps/manager/src/Autostart.cpp apps/manager/src/WebServer.cpp)
     target_include_directories(test_api_router PRIVATE apps/manager/src)
     target_link_libraries(test_api_router PRIVATE OmniPlatform tomlplusplus::tomlplusplus spdlog::spdlog_header_only ${PLATFORM_LIBS})
     add_test(NAME ApiRouterTests COMMAND test_api_router)

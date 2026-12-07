@@ -1,5 +1,6 @@
 #include "ApiRouter.h"
 
+#include "Autostart.h"
 #include "CloudSaveManager.h"
 #include "ConfigManager.h"
 #include "CoreInstaller.h"
@@ -11,6 +12,7 @@
 #include "SteamApi.h"
 #include "SteamLauncher.h"
 #include "WebDavClient.h"
+#include "WebServer.h"
 
 #include <algorithm>
 #include <cctype>
@@ -191,7 +193,7 @@ std::string HandleCloudOperation(const std::string& request, Op op, const char* 
 
 constexpr const char* kKeepPasswordMarker = "__OMNI_KEEP__";
 
-std::string ToLowerCopy(std::string value) {
+std::string ToLowerCopy(const std::string& value) {
     return OmniPlatform::Encoding::ToLower(value);
 }
 
@@ -784,6 +786,34 @@ std::string ApiRouter::HandleRequest(const std::string& request) {
             json << "]";
         }
         return MakeHttpResponse(200, "application/json", json.str());
+    }
+    // 15b. /api/autostart - "start daemon at login" registration.
+    // The OS entry is the source of truth (HKCU Run / XDG autostart); no
+    // config-file mirror exists, so deleting the entry by hand is honored.
+    if (RouteIs(request, "GET /api/autostart")) {
+        std::ostringstream json;
+        json << "{\"enabled\":" << (Autostart::IsEnabled() ? "true" : "false") << "}";
+        return MakeHttpResponse(200, "application/json", json.str());
+    }
+    if (RouteIs(request, "POST /api/autostart")) {
+        const std::string body = GetRequestBody(request);
+        std::smatch m;
+        const std::regex enabledRegex("\"enabled\"\\s*:\\s*(true|false)");
+        if (body.empty() || !std::regex_search(body, m, enabledRegex)) {
+            return MakeHttpResponse(400, "application/json",
+                                    "{\"success\":false,\"message\":\"Missing enabled flag\"}");
+        }
+        const bool enable = m[1].str() == "true";
+        // Register the port this dashboard is actually served on, so the
+        // login-started daemon answers on the same URL the user bookmarked.
+        uint16_t port = WebServer::GetPort();
+        if (port == 0)
+            port = 8080;
+        const bool ok = Autostart::SetEnabled(enable, port);
+        std::ostringstream json;
+        json << "{\"success\":" << (ok ? "true" : "false")
+             << ",\"enabled\":" << (Autostart::IsEnabled() ? "true" : "false") << "}";
+        return MakeHttpResponse(ok ? 200 : 500, "application/json", json.str());
     }
     // 16. /api/doctor - System Diagnostics
     if (RouteIs(request, "GET /api/doctor")) {

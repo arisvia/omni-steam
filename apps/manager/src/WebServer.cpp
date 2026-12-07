@@ -42,6 +42,7 @@ constexpr int kMaxConcurrentClients = 16;
 
 std::atomic<bool> g_serverRunning{false};
 std::atomic<int> g_activeClients{0};
+std::atomic<uint16_t> g_serverPort{0};
 std::thread g_acceptThread;
 SOCKET g_listenSocket = INVALID_SOCKET;
 
@@ -234,6 +235,7 @@ bool WebServer::Start(const std::string& host, uint16_t port) {
     }
 
     g_serverRunning.store(true);
+    g_serverPort.store(port);
     spdlog::info("WebServer: Listening on http://{}:{}", host, port);
 
     g_acceptThread = std::thread([]() {
@@ -290,6 +292,10 @@ void WebServer::Stop() {
 
 bool WebServer::IsRunning() {
     return g_serverRunning.load();
+}
+
+uint16_t WebServer::GetPort() {
+    return g_serverPort.load();
 }
 
 } // namespace Manager
