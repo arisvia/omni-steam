@@ -31,6 +31,7 @@
 | **`ManifestCacheTests`** | `test_manifest_cache` | `tests/test_manifest_cache.cpp` | **Manifest 请求码缓存**：QCRM v1 磁盘格式（advisory count 之后记录仍可加载、零值对/截断尾丢弃）、坏 magic/版本拒绝、超限文件重写、负缓存 TTL 门断网短路、并发写盘不撕裂（子进程隔离一次性加载器）。 |
 | **`NetPacketLogicTests`** | `test_net_packet_logic` | `tests/test_net_packet_logic.cpp` | **CM 包业务解析层**（NetPacketLogic，无 hook 依赖）：GetManifestRequestCode 请求形状、proto 头 jobid varint/fixed64 双形态、KV1 二进制 RichPresence 游走、games_played 顶置选择、截断/畸形输入安全。 |
 | **`HookLifecycleTests`** | `test_hook_lifecycle` | `tests/test_hook_lifecycle.cpp` | **HookManager 真实模块生命周期**（非桩链接）：无客户端时 12 钩子全量登记且全 false（杜绝假绿）、安装/卸载幂等、卸载后重装可用；Detour 事务契约（重复 Commit no-op、prepare-only 回滚、attach→detach 往返原码还原、后续模块 Detach 为安全 no-op）。 |
+| **`AutostartTests`** | `test_autostart` | `tests/test_autostart.cpp` | **开机自启动注册**（文件后端替身，真实注册表/autostart 零接触）：带空格路径引号包裹、非默认端口追加、删除幂等、Refresh 仅刷新已注册项且保留用户端口、非法引号路径拒绝。 |
 
 ---
 

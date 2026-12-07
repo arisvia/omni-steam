@@ -587,6 +587,12 @@ if(BUILD_TESTS)
         src/Utils/Tickets/AppTicket.cpp src/Utils/Tickets/EticketClient.cpp src/Utils/Tickets/LegacyCDKey.cpp)
     target_link_libraries(test_hook_lifecycle PRIVATE OmniPlatform tomlplusplus::tomlplusplus spdlog::spdlog_header_only ${LUA_LIB_TARGET})
     add_test(NAME HookLifecycleTests COMMAND test_hook_lifecycle)
+
+    # 21. Autostart login-item registration (file-backed backend; real OS untouched)
+    add_executable(test_autostart tests/test_autostart.cpp apps/manager/src/Autostart.cpp)
+    target_include_directories(test_autostart PRIVATE apps/manager/src)
+    target_link_libraries(test_autostart PRIVATE OmniPlatform spdlog::spdlog_header_only ${PLATFORM_LIBS})
+    add_test(NAME AutostartTests COMMAND test_autostart)
 endif()
 
 # ---------------------------------------------------------------------------
