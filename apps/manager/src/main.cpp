@@ -1,3 +1,4 @@
+#include "Autostart.h"
 #include "CloudSaveManager.h"
 #include "ConfigManager.h"
 #include "CoreInstaller.h"
@@ -76,6 +77,7 @@ int main(int argc, char* argv[]) {
             std::cout << "                        successful backup happened within the window)\n";
             std::cout << "  restore <appid>       Restore game saves from WebDAV\n";
             std::cout << "  daemon [port]         Run background daemon (WebServer + event processor)\n";
+            std::cout << "  autostart <on|off|status>  Manage the start-daemon-at-login entry\n";
             std::cout << "======================================================\n\n";
             return 0;
         }
@@ -91,6 +93,31 @@ int main(int argc, char* argv[]) {
             }
             Manager::DepotKeyStore::Initialize();
             return Manager::DaemonService::RunDaemon(port);
+        }
+
+        // 1.2 Autostart Subcommand (headless parity with dashboard / tray toggle)
+        if (cmd == "autostart") {
+            const std::string action = argc > 2 ? argv[2] : "status";
+            if (action == "status") {
+                std::cout << "[OmniSteam] Autostart: " << (Manager::Autostart::IsEnabled() ? "enabled" : "disabled")
+                          << "\n";
+                return 0;
+            }
+            if (action != "on" && action != "off") {
+                std::cerr << " [ERROR] Usage: omnisteam autostart <on|off|status>\n";
+                return 1;
+            }
+            uint16_t port = 8080;
+            if (argc > 3) {
+                try {
+                    port = static_cast<uint16_t>(std::stoul(argv[3]));
+                } catch (...) {
+                }
+            }
+            const bool ok = Manager::Autostart::SetEnabled(action == "on", port);
+            std::cout << (ok ? " [SUCCESS] Autostart " : " [FAILED] Autostart ")
+                      << (action == "on" ? "registered.\n" : "removed.\n");
+            return ok ? 0 : 1;
         }
 
         // 2. Doctor Diagnostics

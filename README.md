@@ -31,6 +31,8 @@ Linux x64 (含 Steam Deck / SteamOS) 与 macOS (universal) 的注入载体、Man
   - Steam Store 实时检索（AppID / DLC 树）、一键生成解锁脚本并自动匹配 `depotkeys.bin`（23 万+ 条，CDN 四镜像自动同步）；
   - 嵌入式 Web 面板（回环绑定、并发处理、请求完整性校验），支持 Steam Deck 掌机操作；
   - Doctor 系统自检面板（逐项健康诊断 + 修复建议）、云同步历史记录、Core 安装器（本地产物 / GitHub Release 自动部署）。
+  - 设置面板：开机自启动开关（登录启动项注册，Windows Run 键 / Linux autostart）与云同步开关；
+    Windows 托盘右键同款设置（自启动 / 云同步勾选、带注入启动 Steam），CLI `autostart on|off|status` 同权。
 - **WebDAV 云存档**：跨平台存档智能探测（userdata / Proton compatdata / macOS 原生路径）、时间戳多版本全量快照备份与按位置还原（本地与远端各保留最近 5 份）。
 - **Steam Deck 原生插件 (`plugins/decky-omnisteam`)**：接入 Decky Loader 快捷菜单，Python 后端直连本地 Manager（脚本列表 / 解锁 / 存档备份 / URL-Token 设置）。
 
@@ -56,8 +58,8 @@ ctest --test-dir build --output-on-failure -C Release
 测试套件覆盖：`PlatformTests`、`HttpTransportTests`、`IpcMetadataTests`、`ScriptManagerTests`、`SteamApiMetadataTests`、
 `CloudSaveTests`、`PackagingIntegrationTests`、`DepotKeyTests`、`PicsTokenTests`、`StatsProtoTests`、`HookStatusTests`、
 `NetPacketWireTests`、`StatsCacheTests`、`JsonFieldTests`、`ApiRouterTests`、`WebServerTests`、`PackageDeltaTests`、
-`LuaConfigTests`、`DirectoryWatchTests`、`ManifestCacheTests`、`NetPacketLogicTests`、`HookLifecycleTests`
-（共 22 个完整测试套件，详见 [docs/TESTING.md](docs/TESTING.md)）。
+`LuaConfigTests`、`DirectoryWatchTests`、`ManifestCacheTests`、`NetPacketLogicTests`、`HookLifecycleTests`、`AutostartTests`
+（共 23 个完整测试套件，详见 [docs/TESTING.md](docs/TESTING.md)）。
 
 提交前请运行质检工具（include 完整性 + 括号配平 + clang-format 自动修复）：
 ```bash
@@ -102,6 +104,8 @@ omnisteam unlock <AppID>        # 一键解锁（自动匹配 Depot 密钥）
 omnisteam list / toggle / remove
 omnisteam import-ticket <file>  # Denuvo 票据导入
 omnisteam backup [AppID]        # 云存档备份 / restore <AppID> 还原
+omnisteam daemon [端口]         # 后台守护（WebServer + 游戏退出事件消费，Windows 带托盘）
+omnisteam autostart on|off|status  # 开机自启动登录项管理
 ```
 
 配置文件为 TOML 格式（参考 `omnisteam.example.toml`）：日志级别、Manifest 上游选择

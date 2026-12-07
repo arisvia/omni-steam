@@ -1,7 +1,9 @@
 #include "DaemonService.h"
 
+#include "Autostart.h"
 #include "CloudSaveManager.h"
 #include "ConfigManager.h"
+#include "SteamLauncher.h"
 #include "WebServer.h"
 
 #include <atomic>
@@ -40,6 +42,9 @@ std::mutex g_pollMutex;
 constexpr UINT kTrayCallback = WM_APP + 1;
 constexpr UINT kTrayOpen = 1;
 constexpr UINT kTrayExit = 2;
+constexpr UINT kTrayAutostart = 3;
+constexpr UINT kTrayCloudSync = 4;
+constexpr UINT kTrayLaunchSteam = 5;
 constexpr char kTrayWindowClass[] = "OmniSteamTrayWindow";
 
 UINT g_taskbarCreated = 0;
@@ -89,6 +94,15 @@ void ShowTrayMenu(HWND hwnd) {
     if (!menu)
         return;
     AppendMenuA(menu, MF_STRING, kTrayOpen, "Open Dashboard");
+    AppendMenuA(menu, MF_STRING, kTrayLaunchSteam, "Launch Steam (with injection)");
+    AppendMenuA(menu, MF_SEPARATOR, 0, nullptr);
+    // Check marks read the live state on every open: a change made in the
+    // dashboard (or by deleting the Run key by hand) is reflected immediately.
+    AppendMenuA(menu, MF_STRING | (Autostart::IsEnabled() ? MF_CHECKED : MF_UNCHECKED), kTrayAutostart,
+                "Start at login");
+    const bool cloudOn = ConfigManager::ReadConfig().cloudEnabled;
+    AppendMenuA(menu, MF_STRING | (cloudOn ? MF_CHECKED : MF_UNCHECKED), kTrayCloudSync, "Cloud save sync");
+    AppendMenuA(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuA(menu, MF_STRING, kTrayExit, "Exit");
     SetForegroundWindow(hwnd);
     int command =
@@ -98,6 +112,19 @@ void ShowTrayMenu(HWND hwnd) {
 
     if (command == static_cast<int>(kTrayOpen)) {
         OpenDashboard();
+    } else if (command == static_cast<int>(kTrayLaunchSteam)) {
+        auto result = SteamLauncher::Launch();
+        if (!result.success) {
+            spdlog::warn("DaemonService: Tray launch failed: {}", result.message);
+            MessageBoxA(hwnd, result.message.c_str(), "OmniSteam", MB_OK | MB_ICONWARNING);
+        }
+    } else if (command == static_cast<int>(kTrayAutostart)) {
+        // Toggle against the live state; keep the port this daemon serves on.
+        Autostart::SetEnabled(!Autostart::IsEnabled(), g_webPort);
+    } else if (command == static_cast<int>(kTrayCloudSync)) {
+        auto cfg = ConfigManager::ReadConfig();
+        cfg.cloudEnabled = !cfg.cloudEnabled;
+        ConfigManager::SaveConfig(cfg);
     } else if (command == static_cast<int>(kTrayExit)) {
         g_daemonRunning.store(false);
         DestroyWindow(hwnd);
@@ -262,42 +289,7 @@ void EventPollLoop() {
 } // namespace
 
 void DaemonService::RefreshAutostart() {
-    std::string currentExe = OmniPlatform::Process::GetExecutablePath();
-    if (currentExe.empty()) {
-        return;
-    }
-
-#if defined(OMNI_PLATFORM_WINDOWS)
-    HKEY hKey = nullptr;
-    if (RegOpenKeyExA(HKEY_CURRENT_USER, "Software\\Microsoft\\Windows\\CurrentVersion\\Run", 0,
-                      KEY_QUERY_VALUE | KEY_SET_VALUE, &hKey) == ERROR_SUCCESS) {
-        // Only refresh an entry the user previously registered; never create one implicitly
-        if (RegQueryValueExA(hKey, "OmniSteamDaemon", nullptr, nullptr, nullptr, nullptr) == ERROR_SUCCESS) {
-            std::string cmd = "\"" + currentExe + "\" daemon";
-            RegSetValueExA(hKey, "OmniSteamDaemon", 0, REG_SZ, reinterpret_cast<const BYTE*>(cmd.c_str()),
-                           static_cast<DWORD>(cmd.size() + 1));
-        }
-        RegCloseKey(hKey);
-    }
-#else
-    const char* home = std::getenv("HOME");
-    if (!home)
-        return;
-    std::string desktopFile = std::string(home) + "/.config/autostart/omnisteam-daemon.desktop";
-    // Only refresh an entry the user previously registered; never create one implicitly
-    std::error_code ec;
-    if (fs::exists(desktopFile, ec)) {
-        std::ofstream out(desktopFile);
-        if (out) {
-            out << "[Desktop Entry]\n"
-                << "Type=Application\n"
-                << "Name=OmniSteam Daemon\n"
-                << "Exec=" << currentExe << " daemon\n"
-                << "Hidden=false\n"
-                << "X-GNOME-Autostart-enabled=true\n";
-        }
-    }
-#endif
+    Autostart::Refresh();
 }
 
 int DaemonService::RunDaemon(uint16_t webPort) {

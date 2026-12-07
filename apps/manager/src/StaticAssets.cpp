@@ -447,6 +447,7 @@ const char* kRawIndexHtml = R"rawhtml(<!DOCTYPE html>
                 <button class="btn-secondary" id="langToggleBtn" style="font-size:11.5px; padding:5px 10px; font-family:var(--font-mono);" onclick="toggleLanguage()">🌐 EN</button>
                 <button class="btn-primary" style="font-size:12px; padding:5px 12px; display:flex; align-items:center; gap:6px; cursor:pointer;" onclick="openCloudModal()"><span data-i18n="cloudBtn">☁️ 云存档设置</span></button>
                 <button class="btn-secondary" style="font-size:12px; padding:5px 12px; display:flex; align-items:center; gap:6px; cursor:pointer;" onclick="openDoctorModal()"><span data-i18n="doctorBtn">🩺 系统自检</span></button>
+                <button class="btn-secondary" style="font-size:12px; padding:5px 12px; display:flex; align-items:center; gap:6px; cursor:pointer;" onclick="openSettingsModal()"><span data-i18n="settingsBtn">⚙️ 设置</span></button>
                 <div class="status-pill">
                     <span id="steamDot" class="dot"></span>
                     <span id="steamStatusText">Steam: ...</span>
@@ -621,6 +622,28 @@ const char* kRawIndexHtml = R"rawhtml(<!DOCTYPE html>
             </div>
         </div>
     </div>
+
+    <!-- General Settings Modal -->
+    <div class="modal-mask" id="settingsModal" style="display:none;">
+        <div class="modal-box" style="max-width:460px;">
+            <div style="display:flex; justify-content:space-between; align-items:center; padding:18px 24px; border-bottom:1px solid var(--border);">
+                <h3 style="font-size:16px; font-weight:700; display:flex; align-items:center; gap:8px;" data-i18n="settingsTitle">⚙️ 设置</h3>
+                <button class="modal-close-btn" style="position:static; width:28px; height:28px;" onclick="closeSettingsModal()">✕</button>
+            </div>
+            <div class="modal-body" style="gap:16px; padding:20px 24px;">
+                <label style="display:flex; align-items:center; gap:10px; cursor:pointer; font-weight:600; font-size:13.5px;">
+                    <input type="checkbox" id="autostartEnabled" style="width:16px; height:16px;" onchange="toggleAutostart(this)">
+                    <span data-i18n="autostartEnable">开机自动启动后台守护（登录时运行）</span>
+                </label>
+                <div style="font-size:11.5px; color:var(--text-muted); line-height:1.5;" data-i18n="autostartHint">注册到当前用户的登录启动项（Windows 注册表 Run / Linux autostart），仅启动本地守护进程与仪表盘，不启动 Steam。</div>
+                <label style="display:flex; align-items:center; gap:10px; cursor:pointer; font-weight:600; font-size:13.5px;">
+                    <input type="checkbox" id="settingsCloudEnabled" style="width:16px; height:16px;" onchange="toggleCloudSync(this)">
+                    <span data-i18n="settingsCloudEnable">启用云存档同步（WebDAV）</span>
+                </label>
+                <div id="settingsMsg" style="font-size:12px; min-height:18px;"></div>
+            </div>
+        </div>
+    </div>
     <script>
         // Optional shared-secret gate: when the server enables [webui] token,
         // remember it in localStorage and attach it to every request. A 401
@@ -702,7 +725,14 @@ const char* kRawIndexHtml = R"rawhtml(<!DOCTYPE html>
                 cloudActionRestore: "恢复",
                 cloudStatusSuccess: "成功",
                 cloudStatusFailed: "失败",
-                cloudStatusProgress: "进行中"
+                cloudStatusProgress: "进行中",
+                settingsBtn: "⚙️ 设置",
+                settingsTitle: "⚙️ 设置",
+                autostartEnable: "开机自动启动后台守护（登录时运行）",
+                autostartHint: "注册到当前用户的登录启动项（Windows 注册表 Run / Linux autostart），仅启动本地守护进程与仪表盘，不启动 Steam。",
+                settingsCloudEnable: "启用云存档同步（WebDAV）",
+                settingsSaved: "✅ 已保存",
+                settingsFailed: "❌ 保存失败"
             },
             en: {
                 langToggle: "🌐 中文",
@@ -759,7 +789,14 @@ const char* kRawIndexHtml = R"rawhtml(<!DOCTYPE html>
                 cloudActionRestore: "Restore",
                 cloudStatusSuccess: "Success",
                 cloudStatusFailed: "Failed",
-                cloudStatusProgress: "In progress"
+                cloudStatusProgress: "In progress",
+                settingsBtn: "⚙️ Settings",
+                settingsTitle: "⚙️ Settings",
+                autostartEnable: "Start daemon at login",
+                autostartHint: "Registers a per-user login item (Windows Run key / Linux autostart). Starts only the local daemon and dashboard, never Steam.",
+                settingsCloudEnable: "Enable cloud save sync (WebDAV)",
+                settingsSaved: "✅ Saved",
+                settingsFailed: "❌ Save failed"
             }
         };
 
@@ -1368,6 +1405,56 @@ const char* kRawIndexHtml = R"rawhtml(<!DOCTYPE html>
                 body: JSON.stringify({ filePath: path })
             });
             loadScripts();
+        }
+
+        async function openSettingsModal() {
+            document.getElementById('settingsModal').style.display = 'flex';
+            document.getElementById('settingsMsg').textContent = '';
+            try {
+                const [autoRes, cloudRes] = await Promise.all([fetch('/api/autostart'), fetch('/api/cloud/config')]);
+                const auto = await autoRes.json();
+                const cloud = await cloudRes.json();
+                document.getElementById('autostartEnabled').checked = !!auto.enabled;
+                document.getElementById('settingsCloudEnabled').checked = !!cloud.enabled;
+            } catch(e) {}
+        }
+        function closeSettingsModal() {
+            document.getElementById('settingsModal').style.display = 'none';
+        }
+        function settingsFeedback(ok) {
+            const msg = document.getElementById('settingsMsg');
+            msg.style.color = ok ? 'var(--success)' : 'var(--danger)';
+            msg.textContent = ok ? t('settingsSaved') : t('settingsFailed');
+        }
+        async function toggleAutostart(box) {
+            try {
+                const res = await fetch('/api/autostart', {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({ enabled: box.checked })
+                });
+                const data = await res.json();
+                box.checked = !!data.enabled; // reflect the real OS state
+                settingsFeedback(!!data.success);
+            } catch(e) {
+                box.checked = !box.checked;
+                settingsFeedback(false);
+            }
+        }
+        async function toggleCloudSync(box) {
+            try {
+                const res = await fetch('/api/cloud/config', {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({ enabled: box.checked })
+                });
+                const data = await res.json();
+                settingsFeedback(!!data.success);
+                if (!data.success) box.checked = !box.checked;
+            } catch(e) {
+                box.checked = !box.checked;
+                settingsFeedback(false);
+            }
         }
         applyLanguage();
         loadScripts();
