@@ -360,6 +360,7 @@ set(OMNISTEAM_SOURCES
     src/Hook/Hooks_Package.cpp
     src/Hook/Hooks_SteamUI.cpp
     src/Hook/NetPacketWire.cpp
+    src/Hook/NetPacketLogic.cpp
 )
 if(APPLE)
     # Compiled directly into the core (not via the OmniPlatform static lib):
@@ -549,6 +550,43 @@ if(BUILD_TESTS)
         src/Utils/Security/AntiCheatGuard.cpp ${SYMBOLTABLE_SOURCES})
     target_link_libraries(test_package_delta PRIVATE OmniPlatform tomlplusplus::tomlplusplus spdlog::spdlog_header_only ${LUA_LIB_TARGET})
     add_test(NAME PackageDeltaTests COMMAND test_package_delta)
+
+    # 16. LuaConfig double-buffered store (parse semantics, snapshot swap, sandbox)
+    add_executable(test_lua_config tests/test_lua_config.cpp src/Utils/Config/LuaConfig.cpp)
+    target_link_libraries(test_lua_config PRIVATE OmniPlatform ${LUA_LIB_TARGET})
+    add_test(NAME LuaConfigTests COMMAND test_lua_config)
+
+    # 17. DirectoryWatch backend contract (recursive coverage, late dirs, restart)
+    add_executable(test_directory_watch tests/test_directory_watch.cpp)
+    target_link_libraries(test_directory_watch PRIVATE OmniPlatform)
+    add_test(NAME DirectoryWatchTests COMMAND test_directory_watch)
+
+    # 18. ManifestClient request-code cache (QCRM format, TTL gate, offline fetch)
+    add_executable(test_manifest_cache tests/test_manifest_cache.cpp
+        src/Utils/Metadata/ManifestClient.cpp src/Utils/Config/Config.cpp src/Utils/Config/LuaConfig.cpp)
+    target_link_libraries(test_manifest_cache PRIVATE OmniPlatform tomlplusplus::tomlplusplus ${LUA_LIB_TARGET})
+    add_test(NAME ManifestCacheTests COMMAND test_manifest_cache)
+
+    # 19. CM packet business logic (manifest request/header/KV1 parsers, hook-free)
+    add_executable(test_net_packet_logic tests/test_net_packet_logic.cpp src/Hook/NetPacketLogic.cpp)
+    add_test(NAME NetPacketLogicTests COMMAND test_net_packet_logic)
+
+    # 20. HookManager lifecycle with REAL modules (no client: all-inactive,
+    # idempotent install/uninstall, Detour transaction round trip)
+    add_executable(test_hook_lifecycle tests/test_hook_lifecycle.cpp
+        src/Hook/HookManager.cpp src/Hook/HookStatus.cpp
+        src/Hook/Hooks_CallBack.cpp src/Hook/Hooks_Decryption.cpp src/Hook/Hooks_IPC.cpp
+        src/Hook/Hooks_Manifest.cpp src/Hook/Hooks_Misc.cpp src/Hook/Hooks_NetPacket.cpp
+        src/Hook/Hooks_Package.cpp src/Hook/Hooks_SteamUI.cpp
+        src/Hook/NetPacketWire.cpp src/Hook/NetPacketLogic.cpp
+        src/Utils/Config/Config.cpp src/Utils/Config/LuaConfig.cpp
+        src/Utils/Metadata/DlcStore.cpp src/Utils/Metadata/ManifestClient.cpp
+        src/Utils/Metadata/PatternLoader.cpp src/Utils/Metadata/PicsTokenInjector.cpp
+        src/Utils/Metadata/StatsClient.cpp ${SYMBOLTABLE_SOURCES}
+        src/Utils/Security/AntiCheatGuard.cpp src/Utils/Process/ProcessInjector.cpp
+        src/Utils/Tickets/AppTicket.cpp src/Utils/Tickets/EticketClient.cpp src/Utils/Tickets/LegacyCDKey.cpp)
+    target_link_libraries(test_hook_lifecycle PRIVATE OmniPlatform tomlplusplus::tomlplusplus spdlog::spdlog_header_only ${LUA_LIB_TARGET})
+    add_test(NAME HookLifecycleTests COMMAND test_hook_lifecycle)
 endif()
 
 # ---------------------------------------------------------------------------

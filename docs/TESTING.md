@@ -26,6 +26,11 @@
 | **`ApiRouterTests`** | `test_api_router` | `tests/test_api_router.cpp` | **API 路由与门禁**：Host/Origin 回环校验（DNS rebinding/CSRF）、token 门、unlock 数值边界、toggle/delete 路径白名单、云配置 `__OMNI_KEEP__` 密码语义、路由边界（`/api/statusfoo` 404）。 |
 | **`WebServerTests`** | `test_web_server` | `tests/test_web_server.cpp` | **WebServer socket 契约**：启停幂等与端口复用、截断请求丢弃（FIN 不路由半包）、Content-Length 413（声明值与实传超限）、8 线程并发完整响应、16 并发上限第 17 连接拒绝。 |
 | **`PackageDeltaTests`** | `test_package_delta` | `tests/test_package_delta.cpp` | **Package 0 许可差量注入**：GrowAndAppend 原地/malloc 兜底/原生 grow 三分支、FastRemoveValue swap-with-last、热重载零膨胀生命周期、Preorder 状态门、Valve redistributable 过滤。 |
+| **`LuaConfigTests`** | `test_lua_config` | `tests/test_lua_config.cpp` | **Lua 双缓冲配置仓**：addappid 带键即解锁+密钥、全局 stat/inject 回退、沙箱环境（io/os/package 危险原语置 nil）、错误脚本不污染快照、热重载换代无残留、并发读者永不见撕裂快照。 |
+| **`DirectoryWatchTests`** | `test_directory_watch` | `tests/test_directory_watch.cpp` | **三平台目录监视契约**：非法参数拒绝且不卡运行标志、嵌套脚本编辑触发回调（G9 回归）、启动后新建子目录纳入监视、停止静默/重启可用、多根目录各自触发。 |
+| **`ManifestCacheTests`** | `test_manifest_cache` | `tests/test_manifest_cache.cpp` | **Manifest 请求码缓存**：QCRM v1 磁盘格式（advisory count 之后记录仍可加载、零值对/截断尾丢弃）、坏 magic/版本拒绝、超限文件重写、负缓存 TTL 门断网短路、并发写盘不撕裂（子进程隔离一次性加载器）。 |
+| **`NetPacketLogicTests`** | `test_net_packet_logic` | `tests/test_net_packet_logic.cpp` | **CM 包业务解析层**（NetPacketLogic，无 hook 依赖）：GetManifestRequestCode 请求形状、proto 头 jobid varint/fixed64 双形态、KV1 二进制 RichPresence 游走、games_played 顶置选择、截断/畸形输入安全。 |
+| **`HookLifecycleTests`** | `test_hook_lifecycle` | `tests/test_hook_lifecycle.cpp` | **HookManager 真实模块生命周期**（非桩链接）：无客户端时 12 钩子全量登记且全 false（杜绝假绿）、安装/卸载幂等、卸载后重装可用；Detour 事务契约（重复 Commit no-op、prepare-only 回滚、attach→detach 往返原码还原、后续模块 Detach 为安全 no-op）。 |
 
 ---
 
