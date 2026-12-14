@@ -1,0 +1,10 @@
+# OmniSteam derived signatures - DO NOT EDIT MANUALLY
+# Derived semantically from the official binary listed below.
+source_binary = "d4376171a7ffe96b-steamui.so"
+binary_sha256 = "d4376171a7ffe96bab76f6203b4c65a2f6bff277a9212922b3ca106bf79a3b43"
+kind = "elf"
+
+[functions]
+BBuildAndAsyncSendFrame = { rva = "0x1f34300", source = "derived:string-xref" }
+BuildCompleteAppOverviewChange = { rva = "0x19ab800", source = "derived:string-xref" }
+FillInAppOverview = { rva = "0x1999300", source = "derived:string-xref-callee-proof" }
