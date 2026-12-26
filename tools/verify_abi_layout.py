@@ -289,6 +289,14 @@ def check_ownership(binary: str, img: Image, rva: int, arch: str, shift: int = 0
     widths = body.offsets(regs, 0x00, 0x48)
     dwords = {o for o, ws in widths.items() if 4 in ws}
 
+    # A struct copied out in wide chunks yields no field-level evidence at all.
+    # Say so once, so a PARTIAL verdict is not mistaken for a weak PASS.
+    wide = sorted((o, w) for o, ws in widths.items() for w in ws if w >= 8)
+    if len(wide) >= 3:
+        rep.notes.append(
+            f"struct accessed in wide chunks {[(hex(o), w) for o, w in wide]}: per-field "
+            f"offsets are not observable in this function")
+
     # R1: the 18-byte boolean tail, anchored at exactly +0x24.
     span = bool_last - bool_first + 1
     if len(tail) >= BOOL_TAIL_MIN and bool_first in tail and bool_last in tail:
@@ -316,6 +324,16 @@ def check_ownership(binary: str, img: Image, rva: int, arch: str, shift: int = 0
             rep.confirmed.append(f"{name} +0x{off:x}: client accesses it as a dword")
         elif off not in widths:
             rep.unobserved.append(f"{name} +0x{off:x}: client never touches it in this function")
+        elif all(w > 4 for w in widths[off]):
+            # Covered ONLY by a wider access starting here - a struct copy or an
+            # SSE clear. That says nothing about where the field boundaries
+            # inside it are, so it is no evidence against our offset either.
+            # Reading this as "width 8 != 4" is what made harvest reject two
+            # correct Linux builds whose CheckAppOwnership copies the whole
+            # struct out in qwords (see the wide-chunk note above).
+            rep.unobserved.append(
+                f"{name} +0x{off:x}: only covered by wider access(es) "
+                f"{sorted(widths[off])}, field boundary not observable here")
         else:
             rep.contradicted.append(
                 f"{name} +0x{off:x}: client touches it, but only at width "
@@ -341,14 +359,78 @@ def check_ownership(binary: str, img: Image, rva: int, arch: str, shift: int = 0
         rep.unobserved.append(f"PurchaseCountryCode +0x{country:x} untouched here")
 
     # R6: bool fields the hook writes must be byte-addressed for the client.
+    # Only an access NARROWER than the field can contradict a bool (impossible
+    # at width 1), so reaching here means the offset is covered by something
+    # wider - a struct copy, which carries no boundary evidence.
     for name, off in (("bFreeLicense", OWNERSHIP_BOOL_FIELDS["bFreeLicense"] + shift),
                       ("bFamilyShared", OWNERSHIP_BOOL_FIELDS["bFamilyShared"] + shift)):
         if off in tail:
             rep.confirmed.append(f"{name} +0x{off:x}: byte field")
         elif off in widths:
-            rep.contradicted.append(f"{name} +0x{off:x} is only touched at width {sorted(widths[off])}")
+            rep.unobserved.append(
+                f"{name} +0x{off:x}: only covered by wider access(es) "
+                f"{sorted(widths[off])}, field boundary not observable here")
         else:
             rep.unobserved.append(f"{name} +0x{off:x} untouched here")
+
+    # R7: the lower edge of the boolean tail. This rule exists because R1
+    # cannot fail on its own: the client reads EVERY byte in [0x24,0x36] (19
+    # consecutive offsets on the 1797911173 build), so a window displaced by
+    # one byte still reports 18/18 with both endpoints present, and
+    # --negative-control was accepting a layout that is wrong by construction.
+    #
+    # The tail begins immediately after the last dword field (TimeExpire at
+    # +0x20, covering +0x20..+0x23), so a dword access must start exactly four
+    # bytes below the first assumed bool. That pins the tail's start to a
+    # specific byte instead of to "somewhere inside a byte run": displacing the
+    # layout by one byte demands a dword at +0x21, which no build has.
+    #
+    # Deliberately NOT asserted: that nothing is read past bFamilyShared. The
+    # client does touch +0x36 on this build, so an "untouched past the tail"
+    # rule contradicts the real layout and must not gate anything.
+    # The "field is absent" case is graded by what the caller is asking:
+    #  - shift == 0 (the real gate): absence is merely no evidence, exactly as
+    #    R3 grades it. A platform whose CheckAppOwnership never reads TimeExpire
+    #    (macOS) must stay unobserved, or --strict turns a warn into a false
+    #    failure and the gate starts rejecting correct clients.
+    #  - shift != 0 (--negative-control): absence IS the failure. The control's
+    #    whole purpose is to prove the rules CAN reject, so a displaced layout
+    #    that leaves no dword where one is required has to count against it -
+    #    grading it unobserved is what made the original control vacuous.
+    last_dword = bool_first - 4
+    if last_dword in dwords and bool_first not in dwords:
+        rep.confirmed.append(
+            f"tail lower edge: dword at +0x{last_dword:x} ends exactly at +0x{bool_first:x}, "
+            f"so the boolean tail starts there")
+    elif bool_first in dwords:
+        rep.contradicted.append(
+            f"+0x{bool_first:x} is accessed as a dword {sorted(widths[bool_first])}, but the "
+            f"assumed layout makes it the first byte of the boolean tail")
+    elif last_dword not in widths:
+        if shift:
+            rep.contradicted.append(
+                f"tail lower edge: no dword access at +0x{last_dword:x}, so a tail starting at "
+                f"+0x{bool_first:x} is unsupported (dword fields observed at "
+                f"{sorted(hex(o) for o in dwords)})")
+        else:
+            rep.unobserved.append(
+                f"tail lower edge: +0x{last_dword:x} never touched in this function, cannot pin "
+                f"the tail start (dword fields observed at {sorted(hex(o) for o in dwords)})")
+    elif all(w > 4 for w in widths[last_dword]):
+        # Only covered by a wider access - a struct copy. Same reasoning as R3:
+        # it neither places nor refutes a dword boundary at this offset, so it
+        # stays unobserved in BOTH modes rather than manufacturing a verdict.
+        # The control still rejects this image because the displaced layout
+        # demands a dword at an offset no access starts at (see the branch
+        # above), not because a wide copy was read as a wrong field width.
+        rep.unobserved.append(
+            f"tail lower edge: +0x{last_dword:x} only covered by wider access(es) "
+            f"{sorted(widths[last_dword])}, field boundary not observable here")
+    else:
+        rep.contradicted.append(
+            f"tail lower edge: +0x{last_dword:x} is only touched at width "
+            f"{sorted(widths[last_dword])}, not as a dword, so the tail cannot start at "
+            f"+0x{bool_first:x}")
     return rep
 
 

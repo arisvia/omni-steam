@@ -1346,16 +1346,93 @@ def _pe_is_function_entry(img: Image, rva: int, md) -> bool:
     return not any(ins.address == va for ins in license_instructions(img, prev - img.base, md))
 
 
-def pe_public_entry(img: Image, rva: int, md) -> int | None:
-    """Map an MSVC cold chunk to the public entry whose body reaches it.
+def pe_unwind_chain_root(img: Image, rva: int) -> int | None:
+    """Walk a .pdata unwind chain back to the RVA that starts the function.
 
-    .pdata lists unwind sub-ranges as separate entries, so the chunk that
-    contains a call site is not necessarily the function entry. The entry is
-    the function-start .pdata entry whose pad-terminated decode covers the
-    chunk; separate functions are excluded by their int3 padding.
+    MSVC emits one RUNTIME_FUNCTION per unwind region, and a function whose
+    regions need different unwind data chains them: the primary entry carries
+    UNW_FLAG_CHAININFO and points at the next region. The chain therefore
+    authoritatively groups regions into functions, which is the only correct
+    way to answer "which function does this region belong to".
+
+    Returns the chain root's RVA, or None when rva is not a .pdata region
+    start or the unwind data cannot be read.
+    """
+    if img.kind != "pe":
+        return None
+    pdata = img.section_by_name(".pdata")
+    if not pdata:
+        return None
+    va, size, off = pdata
+    n = size // 12
+    if n == 0:
+        return None
+
+    # Index region-start RVA -> (begin, end, unwind) for chain hops. Only the
+    # begins are needed to follow a chain, but end/unwind come from the same
+    # record so keep them together.
+    begins: dict[int, tuple[int, int, int]] = {}
+    for i in range(n):
+        beg, end, unw = struct.unpack_from("<III", img.data, off + i * 12)
+        if beg:
+            begins[beg] = (beg, end, unw)
+    if rva not in begins:
+        return None
+
+    UNW_FLAG_CHAININFO = 0x4
+    seen: set[int] = set()
+    cur = rva
+    while cur in begins and cur not in seen:
+        seen.add(cur)
+        _, _, unw = begins[cur]
+        uoff = img.va_to_offset(img.base + unw)
+        if uoff is None:
+            return cur
+        # UNWIND_INFO: Version:3 | Flags:5 in byte 0, SizeOfProlog byte 1,
+        # CountOfCodes byte 2, then the code array, then (4-byte aligned)
+        # the chained RUNTIME_FUNCTION when UNW_FLAG_CHAININFO is set.
+        flags = (img.data[uoff] >> 3) & 0x1F
+        if not (flags & UNW_FLAG_CHAININFO):
+            return cur
+        count = img.data[uoff + 2]
+        coff = uoff + 4 + count * 2
+        if coff % 4:
+            coff += 4 - (coff % 4)
+        if coff + 12 > len(img.data):
+            return cur
+        nxt = struct.unpack_from("<I", img.data, coff)[0]
+        if nxt not in begins:
+            return cur
+        cur = nxt
+    return cur
+
+
+def pe_public_entry(img: Image, rva: int, md) -> int | None:
+    """Map an MSVC unwind region to the RVA that starts its function.
+
+    .pdata lists unwind sub-ranges as separate entries, so the region holding
+    a call site is not necessarily the function entry. The grouping is read
+    from the unwind chain itself (see pe_unwind_chain_root) rather than
+    inferred by decoding forward.
+
+    The previous implementation decoded linearly from each preceding entry to
+    the first int3, which walks straight through a `ret` into the NEXT
+    function; a coincidental address match then reported that function's tail
+    as the entry. On the 1797911173 client that resolved a RecvPkt xref in
+    region 0x68d2d2 to 0x68d122 - a 14-byte epilogue belonging to a different
+    function - and made the validator disagree with the vtable mechanism.
+
+    Falls back to the pad-terminated decode only when the region is absent
+    from .pdata (unwinding data unreadable), which is the one case the chain
+    cannot answer.
     """
     if img.kind != "pe":
         return rva
+
+    root = pe_unwind_chain_root(img, rva)
+    if root is not None:
+        return root
+
     import bisect
 
     va = img.base + rva
