@@ -7,8 +7,18 @@ name: Signature Harvest
 
 on:
   schedule:
-    # Every Monday 03:00 UTC - keeps signature DB current with Steam client updates
-    - cron: '0 3 * * 1'
+    # Daily 03:00 UTC. This used to be weekly (Monday only), which is why the
+    # 2026-12-16 client update went unserved until the 2026-12-21 run - and that
+    # run failed, so `data` stayed pinned to the 2026-11-30 client for another
+    # week and every hook on a current client resolved nothing.
+    #
+    # Daily is affordable because a client that has NOT changed costs almost
+    # nothing: each job downloads the client, and "Collect & Push Signatures"
+    # commits only when a TOML differs from `data` (see the `git diff --cached
+    # --quiet` guard), so an unchanged client produces no commit and no CI
+    # loop. What costs is a client that DID change - and that is exactly the
+    # case that must not wait a week.
+    - cron: '0 3 * * *'
   workflow_dispatch:
     inputs:
       push_signatures:
@@ -32,8 +42,13 @@ on:
 # message cannot create a cycle.
 
 concurrency:
+  # Per-REF group: a daily run and a push-triggered run on `main` share a group,
+  # so a pipeline-code push would cancel the scheduled run mid-flight. The
+  # harvest takes ~10 min and is not cheap to restart, and cancelling a run
+  # that is already collecting a new client is how a signature set gets lost.
+  # Still cancels runs superseded by newer pushes to the same ref.
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 permissions:
   contents: write
@@ -598,11 +613,21 @@ jobs:
           git config user.name "omnisteam-signature-bot"
           git config user.email "actions@users.noreply.github.com"
           git add signatures/
-          if git diff --cached --quiet; then
-            echo "No signature changes to push"
+          # Judge by the TOMLs alone, NOT by the whole staged tree: the previous
+          # step rewrites signatures/README.md with a fresh "Regenerated ...
+          # on <UTC timestamp>" line on every run, so `git diff --cached --quiet`
+          # over `signatures/` is ALWAYS dirty. With a weekly schedule that only
+          # meant one pointless force-push a week; on the daily schedule it would
+          # rewrite the `data` branch history every single day even when the
+          # client has not changed, churning the CDN-cached branch for nothing.
+          CHANGED=$(git diff --cached --name-only -- signatures | grep '\.toml$' || true)
+          if [ -z "$CHANGED" ]; then
+            echo "No signature TOML changes to push (client unchanged since the last harvest)"
             exit 0
           fi
-          
+          echo "Signature TOMLs changed:"
+          echo "$CHANGED"
+
           # Reset data branch to a single orphan root commit, keeping depotkeys.bin and signatures/ intact
           git checkout --orphan data-squashed
           git rm -rf --cached . > /dev/null 2>&1 || true

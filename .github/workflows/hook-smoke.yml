@@ -15,8 +15,11 @@ name: Hook Smoke (real-machine unlock chain)
 on:
   workflow_dispatch:
   schedule:
-    # Mondays 05:00 UTC, after the 03:00 signature harvest refreshes `data`.
-    - cron: "0 5 * * 1"
+    # Daily 05:00 UTC, two hours after the 03:00 signature harvest refreshes
+    # `data`. This used to be weekly (Mondays), which is how the 2026-12-16
+    # client update went undetected by the smoke gate until 2026-12-21 - the
+    # same staleness that left `data` pinned to the 2026-11-30 client.
+    - cron: "0 5 * * *"
   push:
     branches: [ main ]
     paths:
@@ -25,6 +28,9 @@ on:
       - 'CMakeLists.txt'
       - 'tools/smoke_status.py'
       - 'tools/verify_appdata_alias.py'
+      - 'tools/derive_signatures.py'
+      - 'tools/validate_signatures.py'
+      - 'tools/verify_abi_layout.py'
       - '.github/workflows/hook-smoke.yml'
 
 concurrency:

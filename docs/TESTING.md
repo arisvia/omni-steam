@@ -131,6 +131,34 @@ python tools/smoke_status.py ~/.cache/omnisteam/core_status.json --platform wind
 | `layout probe unobserved` | 这一轮客户端没走到（`+login anonymous` 会话没有可检查的许可） | warn |
 | `missing layout object` | 跑在旧核心上（没发布探针） | **FAIL** |
 
+> **Package 0 架构下 `ownershipMatched` 会天然接近 0（2026-12-26 实测）**——这是判据与架构的冲突，不是布局漂移。
+> 探针要求 `bOwnsLicense(0x24) && PackageId(0x00) != 0 && ReleaseState(0x04) <= Disabled`，而本项目注入的许可
+> 走的正是 `kInjectedPackageId = kSteamDefaultBasePackageId = 0`（Package 0 增量注入，见 ROADMAP §2 条目 2）。
+> 于是**由我们注入的许可必然 `PackageId == 0`**，被判为不自洽；只有玩家**原生持有**且 PackageId 非零的许可才计 `matched`。
+>
+> 实测（客户端 `86733271337f4da1`，真实账号，9 个 Lua 脚本，2026-12-26）：`ownership = 1/21579 coherent`
+> （计数在运行中持续增长，观察窗口内由 12965 涨到 21579）。日志里**唯一一条** mismatch 记录是
+> `appId=105600 owns=true packageId=0 releaseState=4`——`owns=true`、`releaseState=4(Released)` 都对，
+> 唯一不满足的正是 `PackageId != 0`。**没有任何 `packageId != 0` 的 mismatch**，即没有布局漂移的证据。
+>
+> 因此 **`ownershipMatched > 0` 不再是"偏移语义正确"的可用判据**，`smoke_status.py` 的 `matched == 0 → FAIL`
+> 在只配了 Package 0 注入的机器上会误报漂移。当前判据应读作：
+>
+> | 情况 | 判读 |
+> | :--- | :--- |
+> | `matched > 0` | 至少有一个原生非 Package 0 许可按我们的偏移解码成功 → **偏移语义得到正面证据** |
+> | `matched == 0` 且 mismatch 日志里 `packageId` 恒为 0 | **Package 0 注入所致，不构成漂移证据** |
+> | mismatch 日志里出现 `packageId != 0` | 真正的布局漂移 → **FAIL** |
+>
+> **两个已知限制**（读日志时必须知道）：
+> ① 探针的 mismatch 日志由 `static std::atomic<bool> layoutWarned` 门控，**每个进程只 WARN 第一条**，
+>    后续 mismatch 不再落盘——所以"日志里只有一条"不代表"只发生过一次"，也不能据此断言 `packageId` 恒为 0；
+> ② `matched == 1` 的那次样本来源**未经证实**（可能是原生许可，也可能是某个 PackageId 非零的注入许可），
+>    在核实前不应作为"原生许可解码正确"的证据引用。
+>
+> 探针判据本身待改（把 Package 0 视为自洽、单独统计 `ownershipPackageZero`、并解除单条 WARN 门控），
+> 在此之前 §3 的关闭条件应改为"**mismatch 日志中不出现 `packageId != 0`**"。
+
 ### 3. 关闭 ROADMAP §2 条目 4 需要的产品级复看（要真实账号）
 
 CI 用匿名会话，只能证明"没漂"；还需要一次**解锁结果**的复看，每台机器各一次即可：
@@ -138,5 +166,10 @@ CI 用匿名会话，只能证明"没漂"；还需要一次**解锁结果**的�
 1. 装当前核心，用真实账号登录，Lua 里注入一个未拥有的 AppID 及其一个 DLC AppID。
 2. 打开库：两者都应出现（`FillInAppOverview` 的合成 `PurchasedTime` 路径）且状态可安装。
 3. 起一次下载：manifest 请求码由 `Hooks_NetPacket` 注入，CDN 应直接开跑，不出现 "No Internet Connection"。
-4. 读 `core_status.json` 的 `layout`：`ownershipObserved > 0` 且 `ownershipMatched > 0`（Windows/Linux/macOS 各一份）。
-5. 把三份计数与客户端哈希贴回 `docs/ROADMAP.md` §2 条目 4，该条目即可关闭。
+4. 读 `core_status.json` 的 `layout`：`ownershipObserved > 0`（Windows/Linux/macOS 各一份）。
+   `ownershipMatched > 0` 只能作为**加分项**（证明原生非 Package 0 许可也解码正确），**不能作为必要条件**——
+   Package 0 注入的许可必然 `PackageId == 0`，按现判据恒不自洽（见 §2 的说明）。
+5. 读 `logs/omnisteam_core.log` 里的 `AppOwnership layout probe mismatch` 记录，确认**不出现 `packageId != 0`**
+   （Package 0 注入的许可 `packageId` 恒为 0，属预期；非零即真漂移，条目不能关闭）。
+   注意该日志由 `layoutWarned` 门控、每进程只记第一条，"只有一条记录"不能推出"packageId 恒为 0"。
+6. 把三份计数、mismatch 里的 packageId 取值与客户端哈希贴回 `docs/ROADMAP.md` §2 条目 4，该条目即可关闭。
