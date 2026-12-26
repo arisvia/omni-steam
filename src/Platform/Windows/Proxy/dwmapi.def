@@ -1,0 +1,42 @@
+EXPORTS
+    ; Steam imports these two by name (SteamUI.dll and bin\vgui2_s.dll).
+    DwmExtendFrameIntoClientArea @121
+    DwmSetWindowAttribute @209
+
+    ; Remaining public surface, forwarded so a dwmapi.dll in the Steam root is
+    ; a drop-in for anything resolving the module by name. Steam imports none of
+    ; these. Ordinals match the Windows build this was derived from; the loader
+    ; resolves by name, so they only matter to ordinal-only callers.
+    ;
+    ; Dwmp* internals are intentionally absent: their signatures are
+    ; undocumented and a proxy must not export a wrong-ABI function.
+    DwmEnableComposition @102
+    DwmAttachMilContent @116
+    DwmDefWindowProc @117
+    DwmDetachMilContent @118
+    DwmEnableBlurBehindWindow @119
+    DwmEnableMMCSS @120
+    DwmFlush @122
+    DwmGetColorizationColor @123
+    DwmGetCompositionTimingInfo @125
+    DwmGetGraphicsStreamClient @126
+    DwmGetGraphicsStreamTransformHint @129
+    DwmGetTransportAttributes @130
+    DwmGetUnmetTabRequirements @133
+    DwmGetWindowAttribute @134
+    DwmInvalidateIconicBitmaps @146
+    DwmIsCompositionEnabled @149
+    DwmModifyPreviousDxFrameDuration @165
+    DwmQueryThumbnailSourceSize @167
+    DwmRegisterThumbnail @181
+    DwmRenderGesture @182
+    DwmSetDxFrameDuration @205
+    DwmSetIconicLivePreviewBitmap @206
+    DwmSetIconicThumbnail @207
+    DwmSetPresentParameters @208
+    DwmShowContact @210
+    DwmTetherContact @211
+    DwmTetherTextContact @156
+    DwmTransitionOwnedWindow @212
+    DwmUnregisterThumbnail @213
+    DwmUpdateThumbnailProperties @214

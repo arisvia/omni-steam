@@ -398,6 +398,20 @@ HOOK_FUNC(CheckAppOwnership, bool, void* pObj, uint32_t appId, void* pOwn) {
             pOwnership->bFreeLicense = false;
             pOwnership->bBorrowed = false;
             pOwnership->bFamilyShared = false;
+            // Pointing PackageId at the injected package is not enough on its
+            // own: any residual license-state flag left over from the client's
+            // own (unowned) verdict keeps being tracked by the client. A
+            // borrowed/shared entry keeps consuming the lender's slot and can
+            // still be reclaimed on expiry; a locked/pending/expired entry
+            // makes the client re-verify before it will proceed, and a guest
+            // pass expires on its own schedule. Clearing them makes the
+            // injected license indistinguishable from a permanent first-party
+            // grant, so the client follows its normal signed-in flow.
+            pOwnership->bLicenseLocked = false;
+            pOwnership->bLicensePending = false;
+            pOwnership->bLicenseExpired = false;
+            pOwnership->bGuestPass = false;
+            pOwnership->bLicensePermanent = true;
             if (pOwnership->TimeStamp == 0) {
                 pOwnership->TimeStamp = kSteamSyntheticPurchasedTime;
             }

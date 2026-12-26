@@ -22,6 +22,11 @@ namespace fs = std::filesystem;
 namespace Manager {
 namespace {
 
+// Marks a Steam root whose dwmapi.dll / xinput1_4.dll were placed by this
+// installer. dwmapi.dll is a name other tools also claim there, so uninstall
+// only deletes it when this marker proves ownership.
+constexpr const char* kDwmapiOwnershipMarker = "omnisteam-core.marker";
+
 // Copies harvested signature TOMLs (tools/harvest_signatures.py output) from
 // a deployment sibling directory into the cache so PatternLoader can consume
 // them on the next Steam start.
@@ -69,9 +74,13 @@ CoreStatusInfo CoreInstaller::GetStatus() {
     info.steamInstallPath = OmniPlatform::Paths::GetSteamInstallPath();
 
 #if defined(OMNI_PLATFORM_WINDOWS)
+    // dwmapi.dll is the default entry point; xinput1_4.dll is an optional
+    // fallback that is only built on request. Either proxy alongside the core
+    // counts as installed, so an xinput-only deployment still reports true.
     std::string coreDll = (fs::path(info.steamInstallPath) / "libomnisteam.dll").generic_string();
-    std::string proxyDll = (fs::path(info.steamInstallPath) / "xinput1_4.dll").generic_string();
-    info.installed = fs::exists(coreDll) || fs::exists(proxyDll);
+    std::string dwmapiDll = (fs::path(info.steamInstallPath) / "dwmapi.dll").generic_string();
+    std::string xinputDll = (fs::path(info.steamInstallPath) / "xinput1_4.dll").generic_string();
+    info.installed = fs::exists(coreDll) || fs::exists(dwmapiDll) || fs::exists(xinputDll);
 #elif defined(OMNI_PLATFORM_MACOS)
     std::string coreDylib = (fs::path(info.steamInstallPath) / "libomnisteam.dylib").generic_string();
     info.installed = fs::exists(coreDylib);
@@ -190,23 +199,46 @@ InstallResult CoreInstaller::InstallCore(const std::string& channel) {
         (fs::path(OmniPlatform::Process::GetExecutablePath()).parent_path()).generic_string()};
     for (const auto& d : localSearchDirs) {
         std::string coreDll = (fs::path(d) / "libomnisteam.dll").generic_string();
-        std::string proxyDll = (fs::path(d) / "xinput1_4.dll").generic_string();
+        // dwmapi.dll is the required entry point (static import of SteamUI.dll,
+        // resolved during UI bring-up). xinput1_4.dll is only built when
+        // OMNISTEAM_BUILD_XINPUT_PROXY is on, so its absence is normal and must
+        // not fail the deployment.
+        std::string dwmapiDll = (fs::path(d) / "dwmapi.dll").generic_string();
+        std::string xinputDll = (fs::path(d) / "xinput1_4.dll").generic_string();
         std::error_code existsError;
-        if (fs::exists(coreDll, existsError) && !existsError && fs::exists(proxyDll, existsError) && !existsError) {
-            std::error_code copyError;
-            fs::copy_file(coreDll, fs::path(steamPath) / "libomnisteam.dll", fs::copy_options::overwrite_existing,
-                          copyError);
-            if (copyError)
-                return {false, "Failed to deploy local Core: " + copyError.message()};
-            fs::copy_file(proxyDll, fs::path(steamPath) / "xinput1_4.dll", fs::copy_options::overwrite_existing,
-                          copyError);
-            if (copyError)
-                return {false, "Failed to deploy local proxy: " + copyError.message()};
-            SyncSignatureFiles();
-            spdlog::info("CoreInstaller: Successfully deployed local Core binaries from {} to {}", d, steamPath);
-            return {true, "已成功从本地构建产物 (" + d +
-                              ") 部署 Core 拦截引擎 (libomnisteam.dll + xinput1_4.dll) 到 Steam 目录！"};
+        if (!fs::exists(coreDll, existsError) || existsError || !fs::exists(dwmapiDll, existsError) || existsError) {
+            continue;
         }
+
+        std::error_code copyError;
+        fs::copy_file(coreDll, fs::path(steamPath) / "libomnisteam.dll", fs::copy_options::overwrite_existing,
+                      copyError);
+        if (copyError)
+            return {false, "Failed to deploy local Core: " + copyError.message()};
+        fs::copy_file(dwmapiDll, fs::path(steamPath) / "dwmapi.dll", fs::copy_options::overwrite_existing, copyError);
+        if (copyError)
+            return {false, "Failed to deploy local dwmapi proxy: " + copyError.message()};
+
+        std::string entryPoints = "dwmapi.dll";
+        existsError.clear();
+        if (fs::exists(xinputDll, existsError) && !existsError) {
+            fs::copy_file(xinputDll, fs::path(steamPath) / "xinput1_4.dll", fs::copy_options::overwrite_existing,
+                          copyError);
+            if (copyError)
+                return {false, "Failed to deploy local xinput1_4 proxy: " + copyError.message()};
+            entryPoints += " + xinput1_4.dll";
+        }
+
+        // Record ownership so UninstallCore knows it may delete dwmapi.dll.
+        {
+            std::ofstream markerOut((fs::path(steamPath) / kDwmapiOwnershipMarker).generic_string(), std::ios::trunc);
+            markerOut << "omnisteam";
+        }
+
+        SyncSignatureFiles();
+        spdlog::info("CoreInstaller: Successfully deployed local Core binaries from {} to {}", d, steamPath);
+        return {true, "已成功从本地构建产物 (" + d + ") 部署 Core 拦截引擎 (libomnisteam.dll + " + entryPoints +
+                          ") 到 Steam 目录！"};
     }
 #endif
 
@@ -260,6 +292,15 @@ InstallResult CoreInstaller::InstallCore(const std::string& channel) {
                     spdlog::warn("CoreInstaller: Failed to unpack {}, trying the next download source", downloadUrl);
                     continue;
                 }
+#if defined(OMNI_PLATFORM_WINDOWS)
+                // An extracted archive is this installer's deployment too, so
+                // mark ownership for UninstallCore before reporting success.
+                {
+                    std::ofstream markerOut((fs::path(steamPath) / kDwmapiOwnershipMarker).generic_string(),
+                                            std::ios::trunc);
+                    markerOut << "omnisteam";
+                }
+#endif
                 SyncSignatureFiles();
                 return {true, "已成功从远程下载并解压部署 OmniSteam Core 引擎到 Steam 目录！"};
             }
@@ -268,7 +309,7 @@ InstallResult CoreInstaller::InstallCore(const std::string& channel) {
 
     spdlog::warn("CoreInstaller: All remote asset candidate downloads failed");
     return {false, "未检测到远程每夜版资产（GitHub 仓库暂未发布 Release 产物）。如为本地源码开发，请先在 build/ "
-                   "目录编译生成 Core 动态库 (libomnisteam.dll / xinput1_4.dll) 后点击安装。"};
+                   "目录编译生成 Core 动态库 (libomnisteam.dll) 与注入入口 (dwmapi.dll) 后点击安装。"};
 }
 
 bool CoreInstaller::UninstallCore() {
@@ -281,9 +322,16 @@ bool CoreInstaller::UninstallCore() {
     bool removedAny = false;
 
 #if defined(OMNI_PLATFORM_WINDOWS)
-    // Only current installer-owned artifacts. The retired dwmapi.dll has no
-    // ownership marker, so removing it could delete another tool's DLL.
-    std::vector<std::string> files = {"xinput1_4.dll", "libomnisteam.dll"};
+    // dwmapi.dll is a name another tool may also claim in the Steam root, so it
+    // is removed only when the install marker proves this installer put it
+    // there. libomnisteam.dll is unambiguous and always removed.
+    const std::string marker = (fs::path(steamPath) / kDwmapiOwnershipMarker).generic_string();
+    std::vector<std::string> files = {"libomnisteam.dll"};
+    std::error_code markerError;
+    if (fs::exists(marker, markerError) && !markerError) {
+        files.push_back("dwmapi.dll");
+        files.push_back("xinput1_4.dll");
+    }
     for (const auto& f : files) {
         std::string p = (fs::path(steamPath) / f).generic_string();
         if (fs::exists(p)) {
@@ -293,6 +341,12 @@ bool CoreInstaller::UninstallCore() {
                 spdlog::info("CoreInstaller: Removed {}", p);
             } catch (...) {
             }
+        }
+    }
+    if (fs::exists(marker, markerError) && !markerError) {
+        std::error_code removeError;
+        if (fs::remove(marker, removeError) && !removeError) {
+            spdlog::info("CoreInstaller: Removed {}", marker);
         }
     }
 #elif defined(OMNI_PLATFORM_MACOS)

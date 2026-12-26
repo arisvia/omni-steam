@@ -397,21 +397,46 @@ if(ENABLE_LOGGING)
     target_compile_definitions(omnisteam_core PRIVATE OMNI_LOGGING_ENABLED)
     target_compile_definitions(OmniPlatform PRIVATE OMNI_LOGGING_ENABLED)
 endif()
-# Windows proxy DLL for seamless launch. dwmapi was retired: 64-bit steam.exe
-# can resolve it straight to System32 via KnownDLLs search-order protection,
-# while xinput1_4.dll is not in that list and loads reliably from the Steam root.
-if(WIN32)
-    # The .def carries the export ordinals (2/3/4/5/7/8/10 + NONAME 100-108)
-    # that Big Picture / Guide-button callers import by ordinal; without it an
-    # MSVC build exports nothing (no __declspec(dllexport) in the proxy) and a
-    # MinGW build loses the ordinal contract. Use it for both toolchains.
-    add_library(xinput1_4 SHARED src/Platform/Windows/Proxy/xinput1_4.cpp src/Platform/Windows/Proxy/xinput1_4.def)
+# Windows proxy DLLs for seamless launch.
+#
+# dwmapi.dll is the default entry point: SteamUI.dll and bin\vgui2_s.dll both
+# STATICALLY import it, so the loader resolves it during UI bring-up - before
+# steamclient64.dll is mapped, which is exactly the window the core needs to
+# hash the target module and install hooks. It is NOT in the KnownDLLs list and
+# steam.exe's embedded manifest declares only Microsoft.Windows.Common-Controls,
+# so neither KnownDLLs nor SxS redirects the import and the application
+# directory wins.
+#
+# xinput1_4.dll is an opt-in fallback. Steam loads it lazily from a string
+# inside SteamUI.dll, so its timing is not guaranteed; it exists for the case
+# where the dwmapi entry point does not take effect. Enable with
+# -DOMNISTEAM_BUILD_XINPUT_PROXY=ON only when that is actually observed -
+# a redundant proxy in the Steam root is an extra DLL Steam may load and an
+# extra artifact to keep in sync.
+option(OMNISTEAM_BUILD_XINPUT_PROXY "Build the xinput1_4.dll fallback injection proxy" OFF)
 
-    set_target_properties(xinput1_4 PROPERTIES 
+if(WIN32)
+    add_library(dwmapi SHARED src/Platform/Windows/Proxy/dwmapi.cpp src/Platform/Windows/Proxy/dwmapi.def)
+    set_target_properties(dwmapi PROPERTIES
         PREFIX ""
-        OUTPUT_NAME "xinput1_4"
+        OUTPUT_NAME "dwmapi"
     )
-    target_include_directories(xinput1_4 PRIVATE src)
+    target_include_directories(dwmapi PRIVATE src)
+
+    if(OMNISTEAM_BUILD_XINPUT_PROXY)
+        # The .def carries the export ordinals (2/3/4/5/7/8/10 + NONAME 100-108)
+        # that Big Picture / Guide-button callers import by ordinal; without it
+        # an MSVC build exports nothing (no __declspec(dllexport) in the proxy)
+        # and a MinGW build loses the ordinal contract. Use it for both
+        # toolchains.
+        add_library(xinput1_4 SHARED src/Platform/Windows/Proxy/xinput1_4.cpp src/Platform/Windows/Proxy/xinput1_4.def)
+
+        set_target_properties(xinput1_4 PROPERTIES
+            PREFIX ""
+            OUTPUT_NAME "xinput1_4"
+        )
+        target_include_directories(xinput1_4 PRIVATE src)
+    endif()
 endif()
 # ---------------------------------------------------------------------------
 # OmniSteam Manager Application (Decoupled Dashboard)
