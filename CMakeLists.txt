@@ -480,6 +480,89 @@ target_link_libraries(omnisteam_cli PRIVATE
 if(BUILD_TESTS)
     enable_testing()
 
+    # -----------------------------------------------------------------------
+    # Shared test support libraries.
+    #
+    # Before these existed, every test target listed the production sources it
+    # needed and compiled them itself: LuaConfig.cpp was built 8 times,
+    # Config.cpp 6, and DlcStore / ManifestClient / PatternLoader / SymbolTable
+    # / AntiCheatGuard / HookStatus 4 times each. Of 126 compile instances in
+    # compile_commands.json only 96 were distinct, because the same source was
+    # compiled with different flags per target and ccache could not dedupe them
+    # - a real 23% cost, doubled again on the universal macOS build where each
+    # TU is compiled for both slices.
+    #
+    # A STATIC archive is deliberate, not an OBJECT library: an archive only
+    # contributes the members a target actually references, so a test that
+    # needs one symbol does not drag in the rest. The production core and CLI
+    # targets are NOT refactored onto these libraries - their link behaviour
+    # (and, on macOS, the __DATA,__interpose section) stays exactly as it was.
+    # -----------------------------------------------------------------------
+
+    # Core support: everything under src/ that the tests exercise, EXCEPT
+    # main.cpp (its DllMain / __attribute__((constructor)) would run inside a
+    # test process) and the hook modules (HookManager.cpp + Hooks_*.cpp, which
+    # test_hook_status and test_package_delta deliberately replace with link
+    # stubs). None of the files below reference a Hooks_* or HookManager
+    # symbol, so the archive cannot pull those members in by accident.
+    set(OMNISTEAM_TEST_SUPPORT_SOURCES
+        src/Utils/Config/Config.cpp
+        src/Utils/Config/LuaConfig.cpp
+        src/Utils/Metadata/DlcStore.cpp
+        src/Utils/Metadata/ManifestClient.cpp
+        src/Utils/Metadata/PatternLoader.cpp
+        src/Utils/Metadata/PicsTokenInjector.cpp
+        src/Utils/Metadata/StatsClient.cpp
+        ${SYMBOLTABLE_SOURCES}
+        src/Utils/Tickets/LegacyCDKey.cpp
+        src/Utils/Tickets/AppTicket.cpp
+        src/Utils/Tickets/EticketClient.cpp
+        src/Utils/Security/AntiCheatGuard.cpp
+        src/Utils/Process/ProcessInjector.cpp
+        src/Hook/HookStatus.cpp
+        src/Hook/NetPacketWire.cpp
+        src/Hook/NetPacketLogic.cpp
+    )
+    add_library(omnisteam_test_support STATIC ${OMNISTEAM_TEST_SUPPORT_SOURCES})
+    omni_apply_strict_warnings(omnisteam_test_support)
+    target_link_libraries(omnisteam_test_support PUBLIC
+        OmniPlatform
+        tomlplusplus::tomlplusplus
+        ${LUA_LIB_TARGET}
+        spdlog::spdlog_header_only
+        ${PLATFORM_LIBS}
+    )
+
+    # Manager support: the apps/manager sources the tests share. main.cpp and
+    # DaemonService.cpp stay out - DaemonService owns the daemon entry loop and
+    # no test drives it.
+    set(OMNISTEAM_MANAGER_TEST_SUPPORT_SOURCES
+        apps/manager/src/SteamApi.cpp
+        apps/manager/src/ScriptManager.cpp
+        apps/manager/src/StaticAssets.cpp
+        apps/manager/src/ApiRouter.cpp
+        apps/manager/src/WebServer.cpp
+        apps/manager/src/SavePathResolver.cpp
+        apps/manager/src/WebDavClient.cpp
+        apps/manager/src/CloudSaveManager.cpp
+        apps/manager/src/ConfigManager.cpp
+        apps/manager/src/DepotKeyStore.cpp
+        apps/manager/src/CoreInstaller.cpp
+        apps/manager/src/SteamLauncher.cpp
+        apps/manager/src/DenuvoImporter.cpp
+        apps/manager/src/Doctor.cpp
+        apps/manager/src/Autostart.cpp
+    )
+    add_library(omnisteam_manager_test_support STATIC ${OMNISTEAM_MANAGER_TEST_SUPPORT_SOURCES})
+    omni_apply_strict_warnings(omnisteam_manager_test_support)
+    target_include_directories(omnisteam_manager_test_support PUBLIC apps/manager/src)
+    target_link_libraries(omnisteam_manager_test_support PUBLIC
+        OmniPlatform
+        tomlplusplus::tomlplusplus
+        spdlog::spdlog_header_only
+        ${PLATFORM_LIBS}
+    )
+
     # 1. Platform Abstraction Layer (Memory, ByteSearch, Crypto, CredentialStore)
     add_executable(test_platform tests/test_platform.cpp)
     target_link_libraries(test_platform PRIVATE OmniPlatform)
@@ -491,25 +574,22 @@ if(BUILD_TESTS)
     add_test(NAME HttpTransportTests COMMAND test_http)
 
     # 2. Steam IPC Protocol & Signature / Manifest Metadata Engine
-    add_executable(test_ipc_metadata tests/test_ipc_metadata.cpp src/Utils/Metadata/DlcStore.cpp src/Utils/Metadata/PatternLoader.cpp src/Utils/Metadata/ManifestClient.cpp src/Utils/Config/Config.cpp src/Utils/Config/LuaConfig.cpp ${SYMBOLTABLE_SOURCES} src/Utils/Security/AntiCheatGuard.cpp src/Utils/Tickets/LegacyCDKey.cpp src/Utils/Tickets/AppTicket.cpp src/Utils/Tickets/EticketClient.cpp)
-    target_link_libraries(test_ipc_metadata PRIVATE OmniPlatform tomlplusplus::tomlplusplus ${LUA_LIB_TARGET})
+    add_executable(test_ipc_metadata tests/test_ipc_metadata.cpp)
+    target_link_libraries(test_ipc_metadata PRIVATE omnisteam_test_support)
     add_test(NAME IpcMetadataTests COMMAND test_ipc_metadata)
     # 3. Lua Script Manager (Unlock Code Generation, Lifecycle & Hot-Reload)
-    add_executable(test_script_manager tests/test_script_manager.cpp apps/manager/src/ScriptManager.cpp)
-    target_include_directories(test_script_manager PRIVATE apps/manager/src)
-    target_link_libraries(test_script_manager PRIVATE OmniPlatform)
+    add_executable(test_script_manager tests/test_script_manager.cpp)
+    target_link_libraries(test_script_manager PRIVATE omnisteam_manager_test_support)
     add_test(NAME ScriptManagerTests COMMAND test_script_manager)
 
     # 3b. Store + public PICS metadata merge (offline fixtures; pre-order and retired DLC)
-    add_executable(test_steam_api tests/test_steam_api.cpp apps/manager/src/SteamApi.cpp)
-    target_include_directories(test_steam_api PRIVATE apps/manager/src)
-    target_link_libraries(test_steam_api PRIVATE OmniPlatform spdlog::spdlog_header_only)
+    add_executable(test_steam_api tests/test_steam_api.cpp)
+    target_link_libraries(test_steam_api PRIVATE omnisteam_manager_test_support)
     add_test(NAME SteamApiMetadataTests COMMAND test_steam_api)
 
     # 4. Cloud Save & WebDAV Synchronization Engine
-    add_executable(test_cloud_save tests/test_cloud_save.cpp apps/manager/src/SavePathResolver.cpp apps/manager/src/WebDavClient.cpp apps/manager/src/CloudSaveManager.cpp)
-    target_include_directories(test_cloud_save PRIVATE apps/manager/src)
-    target_link_libraries(test_cloud_save PRIVATE OmniPlatform tomlplusplus::tomlplusplus ${PLATFORM_LIBS})
+    add_executable(test_cloud_save tests/test_cloud_save.cpp)
+    target_link_libraries(test_cloud_save PRIVATE omnisteam_manager_test_support)
     add_test(NAME CloudSaveTests COMMAND test_cloud_save)
 
     # 5. Packaging, Signatures & Decky Plugin Integration
@@ -518,32 +598,37 @@ if(BUILD_TESTS)
     add_test(NAME PackagingIntegrationTests COMMAND test_packaging_integration)
 
     # 6. Depot Key Local / Remote Auto-Fetch Store
-    add_executable(test_depot_keys tests/test_depot_keys.cpp apps/manager/src/DepotKeyStore.cpp)
-    target_include_directories(test_depot_keys PRIVATE apps/manager/src)
-    target_link_libraries(test_depot_keys PRIVATE OmniPlatform)
+    add_executable(test_depot_keys tests/test_depot_keys.cpp)
+    target_link_libraries(test_depot_keys PRIVATE omnisteam_manager_test_support)
     add_test(NAME DepotKeyTests COMMAND test_depot_keys)
 
     # 7. PICS Access Token Injector (addtoken -> eMsg 8903)
-    add_executable(test_pics_token tests/test_pics_token.cpp src/Utils/Metadata/PicsTokenInjector.cpp src/Utils/Config/LuaConfig.cpp)
-    target_link_libraries(test_pics_token PRIVATE OmniPlatform ${LUA_LIB_TARGET})
+    add_executable(test_pics_token tests/test_pics_token.cpp)
+    target_link_libraries(test_pics_token PRIVATE omnisteam_test_support)
     add_test(NAME PicsTokenTests COMMAND test_pics_token)
 
     # 8. Stats/achievements protobuf field manipulation
     add_executable(test_stats_proto tests/test_stats_proto.cpp)
     add_test(NAME StatsProtoTests COMMAND test_stats_proto)
 
-    # 9. Hook registry snapshot & core_status.json serialization (smoke baseline)
+    # 9. Hook registry snapshot & core_status.json serialization (smoke baseline).
+    # Compiles HookManager.cpp and HookStatus.cpp itself rather than linking
+    # omnisteam_test_support: this suite replaces every Hooks_*::Install /
+    # Uninstall with a link stub, so the archive must never contribute a real
+    # hook module. HookManager.cpp is deliberately not in that archive for the
+    # same reason.
     add_executable(test_hook_status tests/test_hook_status.cpp src/Hook/HookManager.cpp src/Hook/HookStatus.cpp)
     target_link_libraries(test_hook_status PRIVATE OmniPlatform)
     add_test(NAME HookStatusTests COMMAND test_hook_status)
 
     # 10. Malformed wire-frame bounds (no hook dependencies required)
-    add_executable(test_net_packet_wire tests/test_net_packet_wire.cpp src/Hook/NetPacketWire.cpp)
+    add_executable(test_net_packet_wire tests/test_net_packet_wire.cpp)
+    target_link_libraries(test_net_packet_wire PRIVATE omnisteam_test_support)
     add_test(NAME NetPacketWireTests COMMAND test_net_packet_wire)
 
     # 11. Concurrent donor cache writes and persistent record integrity
-    add_executable(test_stats_cache tests/test_stats_cache.cpp src/Utils/Metadata/StatsClient.cpp src/Utils/Config/Config.cpp src/Utils/Config/LuaConfig.cpp)
-    target_link_libraries(test_stats_cache PRIVATE OmniPlatform tomlplusplus::tomlplusplus ${LUA_LIB_TARGET})
+    add_executable(test_stats_cache tests/test_stats_cache.cpp)
+    target_link_libraries(test_stats_cache PRIVATE omnisteam_test_support)
     add_test(NAME StatsCacheTests COMMAND test_stats_cache)
 
     # 12. Shared JSON field extraction (depth scoping, escapes, malformed input)
@@ -552,34 +637,26 @@ if(BUILD_TESTS)
     add_test(NAME JsonFieldTests COMMAND test_json_field)
 
     # 13. API routing gates & offline route table (Host/Origin/token, numeric bounds)
-    add_executable(test_api_router tests/test_api_router.cpp
-        apps/manager/src/ApiRouter.cpp apps/manager/src/ConfigManager.cpp apps/manager/src/ScriptManager.cpp
-        apps/manager/src/SteamApi.cpp apps/manager/src/CoreInstaller.cpp apps/manager/src/DepotKeyStore.cpp
-        apps/manager/src/Doctor.cpp apps/manager/src/DenuvoImporter.cpp apps/manager/src/SteamLauncher.cpp
-        apps/manager/src/CloudSaveManager.cpp apps/manager/src/SavePathResolver.cpp apps/manager/src/WebDavClient.cpp
-        apps/manager/src/StaticAssets.cpp apps/manager/src/Autostart.cpp apps/manager/src/WebServer.cpp)
-    target_include_directories(test_api_router PRIVATE apps/manager/src)
-    target_link_libraries(test_api_router PRIVATE OmniPlatform tomlplusplus::tomlplusplus spdlog::spdlog_header_only ${PLATFORM_LIBS})
+    add_executable(test_api_router tests/test_api_router.cpp)
+    target_link_libraries(test_api_router PRIVATE omnisteam_manager_test_support)
     add_test(NAME ApiRouterTests COMMAND test_api_router)
 
     # 14. WebServer socket contract (concurrency cap, 413, Content-Length completeness)
-    add_executable(test_web_server tests/test_web_server.cpp apps/manager/src/WebServer.cpp)
-    target_include_directories(test_web_server PRIVATE apps/manager/src)
-    target_link_libraries(test_web_server PRIVATE OmniPlatform spdlog::spdlog_header_only ${PLATFORM_LIBS})
+    add_executable(test_web_server tests/test_web_server.cpp)
+    target_link_libraries(test_web_server PRIVATE omnisteam_manager_test_support)
     add_test(NAME WebServerTests COMMAND test_web_server)
 
-    # 15. Package 0 license delta injection ("zero bloat" hot-reload regression)
-    add_executable(test_package_delta tests/test_package_delta.cpp
-        src/Hook/Hooks_Package.cpp src/Hook/HookStatus.cpp
-        src/Utils/Config/Config.cpp src/Utils/Config/LuaConfig.cpp
-        src/Utils/Metadata/DlcStore.cpp src/Utils/Metadata/PatternLoader.cpp
-        src/Utils/Security/AntiCheatGuard.cpp ${SYMBOLTABLE_SOURCES})
-    target_link_libraries(test_package_delta PRIVATE OmniPlatform tomlplusplus::tomlplusplus spdlog::spdlog_header_only ${LUA_LIB_TARGET})
+    # 15. Package 0 license delta injection ("zero bloat" hot-reload regression).
+    # Only Hooks_Package.cpp is compiled here: the suite stubs
+    # Hooks_CallBack::PostLicensesUpdated and HookManager::SetHookActive, which
+    # the archive does not define, so linking it for everything else is safe.
+    add_executable(test_package_delta tests/test_package_delta.cpp src/Hook/Hooks_Package.cpp)
+    target_link_libraries(test_package_delta PRIVATE omnisteam_test_support)
     add_test(NAME PackageDeltaTests COMMAND test_package_delta)
 
     # 16. LuaConfig double-buffered store (parse semantics, snapshot swap, sandbox)
-    add_executable(test_lua_config tests/test_lua_config.cpp src/Utils/Config/LuaConfig.cpp)
-    target_link_libraries(test_lua_config PRIVATE OmniPlatform ${LUA_LIB_TARGET})
+    add_executable(test_lua_config tests/test_lua_config.cpp)
+    target_link_libraries(test_lua_config PRIVATE omnisteam_test_support)
     add_test(NAME LuaConfigTests COMMAND test_lua_config)
 
     # 17. DirectoryWatch backend contract (recursive coverage, late dirs, restart)
@@ -588,36 +665,32 @@ if(BUILD_TESTS)
     add_test(NAME DirectoryWatchTests COMMAND test_directory_watch)
 
     # 18. ManifestClient request-code cache (QCRM format, TTL gate, offline fetch)
-    add_executable(test_manifest_cache tests/test_manifest_cache.cpp
-        src/Utils/Metadata/ManifestClient.cpp src/Utils/Config/Config.cpp src/Utils/Config/LuaConfig.cpp)
-    target_link_libraries(test_manifest_cache PRIVATE OmniPlatform tomlplusplus::tomlplusplus ${LUA_LIB_TARGET})
+    add_executable(test_manifest_cache tests/test_manifest_cache.cpp)
+    target_link_libraries(test_manifest_cache PRIVATE omnisteam_test_support)
     add_test(NAME ManifestCacheTests COMMAND test_manifest_cache)
 
     # 19. CM packet business logic (manifest request/header/KV1 parsers, hook-free)
-    add_executable(test_net_packet_logic tests/test_net_packet_logic.cpp src/Hook/NetPacketLogic.cpp)
+    add_executable(test_net_packet_logic tests/test_net_packet_logic.cpp)
+    target_link_libraries(test_net_packet_logic PRIVATE omnisteam_test_support)
     add_test(NAME NetPacketLogicTests COMMAND test_net_packet_logic)
 
     # 20. HookManager lifecycle with REAL modules (no client: all-inactive,
-    # idempotent install/uninstall, Detour transaction round trip)
+    # idempotent install/uninstall, Detour transaction round trip). This is the
+    # one suite that must link the real hook modules, so it still compiles
+    # HookManager.cpp and Hooks_*.cpp directly; everything else comes from the
+    # archive. Link order matters: the archive is searched after the explicit
+    # objects, so the real HookManager resolves against the real modules.
     add_executable(test_hook_lifecycle tests/test_hook_lifecycle.cpp
-        src/Hook/HookManager.cpp src/Hook/HookStatus.cpp
+        src/Hook/HookManager.cpp
         src/Hook/Hooks_CallBack.cpp src/Hook/Hooks_Decryption.cpp src/Hook/Hooks_IPC.cpp
         src/Hook/Hooks_Manifest.cpp src/Hook/Hooks_Misc.cpp src/Hook/Hooks_NetPacket.cpp
-        src/Hook/Hooks_Package.cpp src/Hook/Hooks_SteamUI.cpp
-        src/Hook/NetPacketWire.cpp src/Hook/NetPacketLogic.cpp
-        src/Utils/Config/Config.cpp src/Utils/Config/LuaConfig.cpp
-        src/Utils/Metadata/DlcStore.cpp src/Utils/Metadata/ManifestClient.cpp
-        src/Utils/Metadata/PatternLoader.cpp src/Utils/Metadata/PicsTokenInjector.cpp
-        src/Utils/Metadata/StatsClient.cpp ${SYMBOLTABLE_SOURCES}
-        src/Utils/Security/AntiCheatGuard.cpp src/Utils/Process/ProcessInjector.cpp
-        src/Utils/Tickets/AppTicket.cpp src/Utils/Tickets/EticketClient.cpp src/Utils/Tickets/LegacyCDKey.cpp)
-    target_link_libraries(test_hook_lifecycle PRIVATE OmniPlatform tomlplusplus::tomlplusplus spdlog::spdlog_header_only ${LUA_LIB_TARGET})
+        src/Hook/Hooks_Package.cpp src/Hook/Hooks_SteamUI.cpp)
+    target_link_libraries(test_hook_lifecycle PRIVATE omnisteam_test_support)
     add_test(NAME HookLifecycleTests COMMAND test_hook_lifecycle)
 
     # 21. Autostart login-item registration (file-backed backend; real OS untouched)
-    add_executable(test_autostart tests/test_autostart.cpp apps/manager/src/Autostart.cpp)
-    target_include_directories(test_autostart PRIVATE apps/manager/src)
-    target_link_libraries(test_autostart PRIVATE OmniPlatform spdlog::spdlog_header_only ${PLATFORM_LIBS})
+    add_executable(test_autostart tests/test_autostart.cpp)
+    target_link_libraries(test_autostart PRIVATE omnisteam_manager_test_support)
     add_test(NAME AutostartTests COMMAND test_autostart)
 endif()
 
