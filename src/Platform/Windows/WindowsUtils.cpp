@@ -101,6 +101,13 @@ bool DirectoryWatch::StartWatch(const std::vector<std::string>& directories, con
         while (!state->cancel.load()) {
             DWORD waitStatus =
                 WaitForMultipleObjects(static_cast<DWORD>(changeHandles.size()), changeHandles.data(), FALSE, 200);
+            // Re-check after the wait: an event already queued when StopWatch
+            // ran wakes the wait and would otherwise be dispatched to a callback
+            // whose captures the caller has already torn down. The old
+            // Sleep(250) masked this by outliving the 200ms wait.
+            if (state->cancel.load()) {
+                break;
+            }
             if (waitStatus >= WAIT_OBJECT_0 && waitStatus < WAIT_OBJECT_0 + changeHandles.size()) {
                 size_t idx = waitStatus - WAIT_OBJECT_0;
                 // Re-scan recursively: LuaConfig parses subdirectories too, so a

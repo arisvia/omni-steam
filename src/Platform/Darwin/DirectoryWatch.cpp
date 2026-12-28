@@ -89,6 +89,12 @@ bool DirectoryWatch::StartWatch(const std::vector<std::string>& directories, con
                 struct timespec timeout{1, 0};
                 struct kevent eventList[16];
                 int nev = kevent(kq, nullptr, 0, eventList, 16, &timeout);
+                // Re-check after the wait: an event already queued when
+                // StopWatch ran wakes kevent() and would otherwise be dispatched
+                // to a callback whose captures the caller has already torn down.
+                if (state->cancel.load()) {
+                    break;
+                }
                 if (nev > 0) {
                     for (int i = 0; i < nev; ++i) {
                         int activeFd = static_cast<int>(eventList[i].ident);

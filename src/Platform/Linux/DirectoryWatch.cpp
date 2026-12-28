@@ -76,12 +76,20 @@ bool DirectoryWatch::StartWatch(const std::vector<std::string>& directories, con
     // usable inside the lambda without capturing it; capturing it anyway trips
     // clang-diagnostic-unnecessary-lambda-capture, which
     // WarningsAsErrors: 'clang-diagnostic-*' promotes to an error.
-    g_watchThread = std::thread([onChange, watchDescriptors, inotifyFd, kMask, state]() mutable {
+    g_watchThread = std::thread([onChange, watchDescriptors, inotifyFd, state]() mutable {
         char buffer[4096] __attribute__((aligned(__alignof__(struct inotify_event))));
         struct pollfd pfd = {inotifyFd, POLLIN, 0};
 
         while (!state->cancel.load()) {
             int pollRet = poll(&pfd, 1, 500);
+            // Re-check after the wait: an event already queued when StopWatch
+            // ran wakes poll() and would otherwise be dispatched to a callback
+            // whose captures the caller has already torn down. StopWatch waits
+            // for `closed`, but that only guarantees the thread is gone - not
+            // that it stays silent up to the moment it notices.
+            if (state->cancel.load()) {
+                break;
+            }
             if (pollRet > 0 && (pfd.revents & POLLIN)) {
                 ssize_t len = read(inotifyFd, buffer, sizeof(buffer));
                 if (len < 0)
