@@ -1,5 +1,6 @@
 #include "omni_check.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -243,6 +244,63 @@ void TestDlcStoreInvariants() {
     std::cout << "[PASS] TestDlcStoreInvariants\n";
 }
 
+// The two metadata sources disagree about what counts as DLC, which is why
+// AsyncFetchAppDlcs merges them instead of falling back. These are recorded
+// shapes from live responses, trimmed to the fields the parsers read.
+void TestDlcSourceParsers() {
+    using Metadata::DlcStoreParse::PicsDlcList;
+    using Metadata::DlcStoreParse::StoreDlcArray;
+
+    // In-print game: store knows 2, PICS additionally knows one store omits.
+    const std::string storeLive =
+        R"json({"105600":{"success":true,"data":{"name":"Terraria","dlc":[409210,1323320]}}})json";
+    const std::string picsLive =
+        R"json({"data":{"105600":{"common":{"name":"Terraria","type":"game"},"extended":{"listofdlc":"4922500"}}}})json";
+    OMNI_CHECK(StoreDlcArray(storeLive) == std::vector<uint32_t>({409210, 1323320}));
+    bool retired = true;
+    OMNI_CHECK(PicsDlcList(picsLive, 105600, &retired) == std::vector<uint32_t>({4922500}));
+    OMNI_CHECK(!retired);
+
+    // Pre-order game: store lists only what has a store page, PICS lists all.
+    const std::string storePre = R"json({"3920610":{"success":true,"data":{"dlc":[4123370,4423570]}}})json";
+    const std::string picsPre =
+        R"json({"data":{"3920610":{"common":{"name":"FATAL FRAME II"},"extended":{"listofdlc":"4122450,4123350,4123360,4123370,4123380,4423570"}}}})json";
+    const auto pre = PicsDlcList(picsPre, 3920610, &retired);
+    OMNI_CHECK(pre.size() == 6);
+    // The four pre-order ids are the ones store omits - the whole point of
+    // querying PICS at all. Both vectors are held in locals: begin()/end() on
+    // separate temporaries of the same call are different objects, and
+    // comparing iterators across them is undefined.
+    const auto storePreIds = StoreDlcArray(storePre);
+    for (uint32_t id : {4122450u, 4123350u, 4123360u, 4123380u}) {
+        OMNI_CHECK(std::find(pre.begin(), pre.end(), id) != pre.end());
+        OMNI_CHECK(std::find(storePreIds.begin(), storePreIds.end(), id) == storePreIds.end());
+    }
+
+    // Retired application: store answers success=false and carries no dlc
+    // array, while PICS still has the record and flags it.
+    const std::string storeRetired = R"json({"4532590":{"success":false}})json";
+    const std::string picsRetired =
+        R"json({"data":{"4532590":{"common":{"name":"BSide: Olivia Lin","type":"Application","app_retired_publisher_request":"1"},"extended":{"publisher":"miHoYo"}}}})json";
+    OMNI_CHECK(StoreDlcArray(storeRetired).empty());
+    retired = false;
+    OMNI_CHECK(PicsDlcList(picsRetired, 4532590, &retired).empty());
+    OMNI_CHECK(retired);
+
+    // Absent PICS record must not be mistaken for a retired one.
+    retired = false;
+    OMNI_CHECK(PicsDlcList(R"json({"data":{}})json", 999999999, &retired).empty());
+    OMNI_CHECK(!retired);
+
+    // The app root must be matched exactly: a nested "105600" inside another
+    // app's block must not be picked up.
+    const std::string nested =
+        R"json({"data":{"228980":{"common":{"name":"Other"},"extended":{"listofdlc":"105600"}},"105600":{"common":{"name":"Terraria"},"extended":{"listofdlc":"4922500"}}}})json";
+    OMNI_CHECK(PicsDlcList(nested, 105600, &retired) == std::vector<uint32_t>({4922500}));
+
+    std::cout << "[PASS] TestDlcSourceParsers\n";
+}
+
 void TestCredentialStoreTickets() {
     uint32_t testApp = 777777;
     std::string testTicket = "deadbeefcafebabe0102030405060708";
@@ -382,6 +440,7 @@ int main() {
     TestManifestClientResolution();
     TestSteamStructureInvariants();
     TestDlcStoreInvariants();
+    TestDlcSourceParsers();
     TestCredentialStoreTickets();
     TestAntiCheatGuardWhitelist();
     TestLegacyCDKeySynthesizer();

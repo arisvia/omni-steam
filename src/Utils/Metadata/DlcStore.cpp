@@ -14,6 +14,7 @@
 #include <unordered_set>
 #include <vector>
 
+#include "OmniPlatform/JsonField.h"
 #include "OmniPlatform/OmniEndpoints.h"
 #include "OmniPlatform/OmniPlatform.h"
 #include "OmniPlatform/SteamTypes.h"
@@ -39,7 +40,99 @@ std::string GetDlcCachePath() {
     }
     return (fs::path(cacheDir) / "dlc_cache.bin").generic_string();
 }
+
 } // namespace
+
+// Store details drop pre-order and delisted DLC entirely: appdetails answers
+// {"<appid>":{"success":false}} for a retired application, and for a live one it
+// lists only the DLC that has a store page. Public PICS keeps both - measured on
+// 3920610, store listed 2 DLC where PICS listofdlc listed 6, and 4532590 is
+// retired yet still has a readable PICS record.
+std::vector<uint32_t> DlcStoreParse::StoreDlcArray(const std::string& body) {
+    std::vector<uint32_t> ids;
+    std::regex dlcArrayRegex(R"regex("dlc"\s*:\s*\[([^\]]*)\])regex");
+    std::smatch match;
+    if (!std::regex_search(body, match, dlcArrayRegex) || match.size() <= 1) {
+        return ids;
+    }
+    const std::string listStr = match[1].str();
+    std::regex idRegex(R"regex((\d+))regex");
+    for (auto it = std::sregex_iterator(listStr.begin(), listStr.end(), idRegex); it != std::sregex_iterator(); ++it) {
+        try {
+            uint32_t id = static_cast<uint32_t>(std::stoul(it->str()));
+            if (id > 0) {
+                ids.push_back(id);
+            }
+        } catch (...) {
+        }
+    }
+    return ids;
+}
+
+namespace {
+// Walks a PICS document to "<appid>": { ... } and returns it with braces.
+// Mirrors the manager's FindPicsAppBlock: the exact app root, not the first
+// numeric-looking object, and brace-balanced so nested objects stay intact.
+std::string FindPicsAppBlock(const std::string& json, uint32_t appId) {
+    const std::string rootKey = "\"" + std::to_string(appId) + "\"";
+    size_t searchFrom = 0;
+    while (true) {
+        const size_t keyPos = json.find(rootKey, searchFrom);
+        if (keyPos == std::string::npos) {
+            return "";
+        }
+        searchFrom = keyPos + rootKey.size();
+        size_t pos = searchFrom;
+        while (pos < json.size() && (json[pos] == ' ' || json[pos] == '\t' || json[pos] == '\r' || json[pos] == '\n')) {
+            pos++;
+        }
+        if (pos >= json.size() || json[pos] != ':') {
+            continue;
+        }
+        pos++;
+        while (pos < json.size() && (json[pos] == ' ' || json[pos] == '\t' || json[pos] == '\r' || json[pos] == '\n')) {
+            pos++;
+        }
+        if (pos >= json.size() || json[pos] != '{') {
+            continue;
+        }
+        const size_t close = OmniPlatform::JsonField::FindContainerEnd(json, pos);
+        if (close != std::string::npos) {
+            return json.substr(pos, close - pos + 1);
+        }
+    }
+}
+
+} // namespace
+
+// PICS keeps listofdlc as a comma-separated string under "extended".
+std::vector<uint32_t> DlcStoreParse::PicsDlcList(const std::string& json, uint32_t appId, bool* outRetired) {
+    std::vector<uint32_t> ids;
+    const std::string block = FindPicsAppBlock(json, appId);
+    if (block.empty()) {
+        return ids;
+    }
+    if (outRetired) {
+        *outRetired = OmniPlatform::JsonField::GetString(OmniPlatform::JsonField::ObjectText(block, "common"),
+                                                         "app_retired_publisher_request") == "1";
+    }
+    const std::string list =
+        OmniPlatform::JsonField::GetString(OmniPlatform::JsonField::ObjectText(block, "extended"), "listofdlc");
+    if (list.empty()) {
+        return ids;
+    }
+    std::regex idRegex(R"regex((\d+))regex");
+    for (auto it = std::sregex_iterator(list.begin(), list.end(), idRegex); it != std::sregex_iterator(); ++it) {
+        try {
+            uint32_t id = static_cast<uint32_t>(std::stoul(it->str()));
+            if (id > 0) {
+                ids.push_back(id);
+            }
+        } catch (...) {
+        }
+    }
+    return ids;
+}
 
 void DlcStore::Initialize() {
     std::lock_guard<std::mutex> lock(g_dlcMutex);
@@ -211,29 +304,35 @@ void DlcStore::AsyncFetchAppDlcs(uint32_t baseAppId) {
     }
 
     OmniPlatform::Thread::StartDetached([baseAppId]() {
-        std::string url = std::string(OmniEndpoints::Steam::kAppDetailsApi) + "?appids=" + std::to_string(baseAppId) +
-                          "&filters=basic,dlc";
+        // Both sources are consulted and merged, not used as fallbacks: store
+        // details and PICS disagree about what counts as DLC, and each knows
+        // about ids the other omits. Measured on 3920610: store listed 2 DLC,
+        // PICS listofdlc listed 6 (the extra 4 are pre-order). On 4532590 store
+        // returns success=false while PICS still has the record.
+        std::string storeUrl = std::string(OmniEndpoints::Steam::kAppDetailsApi) +
+                               "?appids=" + std::to_string(baseAppId) + "&filters=basic,dlc";
+        auto storeResp = OmniPlatform::Http::Get(storeUrl, 6000);
+        const bool storeOk = storeResp.statusCode == 200 && !storeResp.body.empty();
+        std::vector<uint32_t> storeDlcs;
+        if (storeOk) {
+            storeDlcs = DlcStoreParse::StoreDlcArray(storeResp.body);
+        }
 
-        auto resp = OmniPlatform::Http::Get(url, 6000);
-        std::vector<uint32_t> fetchedDlcs;
+        std::string picsUrl = std::string(OmniEndpoints::Steam::kSteamCmdInfoApi) + std::to_string(baseAppId);
+        auto picsResp = OmniPlatform::Http::Get(picsUrl, 8000);
+        const bool picsOk = picsResp.statusCode == 200 && !picsResp.body.empty();
+        bool retired = false;
+        std::vector<uint32_t> picsDlcs;
+        if (picsOk) {
+            picsDlcs = DlcStoreParse::PicsDlcList(picsResp.body, baseAppId, &retired);
+        }
 
-        if (resp.statusCode == 200 && !resp.body.empty()) {
-            std::regex dlcArrayRegex(R"regex("dlc"\s*:\s*\[([^\]]*)\])regex");
-            std::smatch match;
-            if (std::regex_search(resp.body, match, dlcArrayRegex) && match.size() > 1) {
-                std::string listStr = match[1].str();
-                std::regex idRegex(R"regex((\d+))regex");
-                auto words_begin = std::sregex_iterator(listStr.begin(), listStr.end(), idRegex);
-                auto words_end = std::sregex_iterator();
-                for (auto it = words_begin; it != words_end; ++it) {
-                    try {
-                        uint32_t id = static_cast<uint32_t>(std::stoul(it->str()));
-                        if (id > 0) {
-                            fetchedDlcs.push_back(id);
-                        }
-                    } catch (...) {
-                    }
-                }
+        // Union, preserving store order first. A DLC known to either source is
+        // a real DLC; RegisterDlcs still filters Valve redistributables.
+        std::vector<uint32_t> fetchedDlcs = storeDlcs;
+        for (uint32_t id : picsDlcs) {
+            if (std::find(fetchedDlcs.begin(), fetchedDlcs.end(), id) == fetchedDlcs.end()) {
+                fetchedDlcs.push_back(id);
             }
         }
 
@@ -243,8 +342,26 @@ void DlcStore::AsyncFetchAppDlcs(uint32_t baseAppId) {
         }
 
         if (!fetchedDlcs.empty()) {
-            spdlog::info("DlcStore: Dynamically discovered {} DLCs for AppID {}", fetchedDlcs.size(), baseAppId);
+            spdlog::info("DlcStore: Discovered {} DLCs for AppID {} (store: {}, PICS: {}{})", fetchedDlcs.size(),
+                         baseAppId, storeDlcs.size(), picsDlcs.size(), retired ? ", retired" : "");
             RegisterDlcs(baseAppId, fetchedDlcs);
+            return;
+        }
+
+        // Nothing found is now reported. This used to be silent, so a game whose
+        // DLC could not be discovered looked exactly like a game that has none -
+        // the DLC simply never unlocked and the log gave no reason.
+        if (retired) {
+            spdlog::warn("DlcStore: AppID {} is retired and exposes no DLC list; add its DLCs manually via "
+                         "addappid() in a Lua script",
+                         baseAppId);
+        } else if (!storeOk && !picsOk) {
+            spdlog::warn("DlcStore: Could not reach either metadata source for AppID {} (store HTTP {}, PICS HTTP {}); "
+                         "DLCs must be added manually",
+                         baseAppId, storeResp.statusCode, picsResp.statusCode);
+        } else {
+            spdlog::info("DlcStore: No DLC listed for AppID {} (store: {}, PICS: {})", baseAppId, storeDlcs.size(),
+                         picsDlcs.size());
         }
     });
 }

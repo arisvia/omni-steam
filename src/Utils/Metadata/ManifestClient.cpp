@@ -311,7 +311,7 @@ void InvalidateRequestCode(uint64_t manifestGid) {
     std::lock_guard<std::mutex> lock(g_cacheMutex);
     LoadDiskCacheLocked();
     if (g_positiveCache.erase(manifestGid) == 0)
-        return;  // nothing cached for this GID; leave the file untouched
+        return; // nothing cached for this GID; leave the file untouched
 
     // Rewrite rather than append: AppendDiskCache can only add records, so a
     // stale entry would keep being read back by every future process even

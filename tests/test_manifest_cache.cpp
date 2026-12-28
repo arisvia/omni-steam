@@ -297,8 +297,7 @@ int ChildMode(const std::string& mode) {
         OMNI_CHECK(ManifestClient::GetCachedRequestCode(0xCC03) == 3003);
 
         // The decisive check: a FRESH process must not see the dropped entry.
-        OMNI_CHECK(RunSelfMode(g_selfPath, "invalidated",
-                               fs::path(OmniPlatform::Paths::GetCacheDirectory())) == 0);
+        OMNI_CHECK(RunSelfMode(g_selfPath, "invalidated", fs::path(OmniPlatform::Paths::GetCacheDirectory())) == 0);
         return 0;
     }
     if (mode == "invalidated") {
