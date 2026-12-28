@@ -285,11 +285,19 @@ jobs:
           cp "$OMNISTEAM_CACHE_DIR/core_status.json" core_status_linux.json
           cp "$HOME/.local/share/Steam/logs/omnisteam_core.log" omnisteam_core_linux.log 2>/dev/null || true
           cp "$HOME/.local/share/Steam/logs/console-linux.txt" steam-container-console.log 2>/dev/null || true
-          kill $STEAM_PID 2>/dev/null || true
-          pkill -x steam 2>/dev/null || true
+          # Do NOT kill Steam here: the smoke gate below verifies host-PID
+          # liveness, and a kill before it makes that check a race that fails
+          # for a perfectly healthy host. Shutdown runs in its own always() step.
 
       - name: Smoke gate
         run: python3 tools/smoke_status.py core_status_linux.json --platform linux --max-age 120
+
+      - name: Shutdown Steam
+        if: always()
+        run: |
+          pkill -x steam 2>/dev/null || true
+          pkill -f steamrt64/steam 2>/dev/null || true
+          pkill -f pressure-vessel 2>/dev/null || true
 
       - name: Upload smoke artifacts
         if: always()
@@ -467,10 +475,15 @@ jobs:
           sleep 10
           cp smoke-cache/core_status.json core_status_macos_arm64.json
           cp "$HOME/Library/Application Support/Steam/logs/omnisteam_core.log" omnisteam_core_macos.log 2>/dev/null || true
-          kill $APP_PID 2>/dev/null || true
+          # Steam stays alive through the gate: it verifies host-PID liveness.
+          python3 tools/smoke_status.py core_status_macos_arm64.json --platform macos --max-age 120
+
+      - name: Shutdown Steam (arm64)
+        if: always()
+        run: |
+          # APP_PID does not survive into a new step's shell; pkill by name does.
           pkill -x steam_osx 2>/dev/null || true
           launchctl unsetenv DYLD_INSERT_LIBRARIES 2>/dev/null || true
-          python3 tools/smoke_status.py core_status_macos_arm64.json --platform macos --max-age 120
 
       - name: Rosetta 2 x86_64 injection smoke
         if: ${{ !cancelled() }}
@@ -523,10 +536,14 @@ jobs:
           sleep 10
           cp smoke-cache-rosetta/core_status.json core_status_macos_x64.json
           cp "$HOME/Library/Application Support/Steam/logs/omnisteam_core.log" omnisteam_core_macos.log 2>/dev/null || true
-          kill $APP_PID 2>/dev/null || true
+          # Steam stays alive through the gate: it verifies host-PID liveness.
+          python3 tools/smoke_status.py core_status_macos_x64.json --platform macos --max-age 120
+
+      - name: Shutdown Steam (x86_64)
+        if: always()
+        run: |
           pkill -x steam_osx 2>/dev/null || true
           launchctl unsetenv DYLD_INSERT_LIBRARIES 2>/dev/null || true
-          python3 tools/smoke_status.py core_status_macos_x64.json --platform macos --max-age 120
 
       - name: Upload smoke artifacts
         if: always()
@@ -560,7 +577,10 @@ jobs:
       - name: Build core + proxy DLL
         run: |
           cmake -B build -A x64 -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTS=OFF
-          cmake --build build --config Release --parallel --target omnisteam_core xinput1_4
+          # dwmapi is the default injection entry point (SteamUI.dll / vgui2_s.dll
+          # import it statically). xinput1_4 is opt-in (OMNISTEAM_BUILD_XINPUT_PROXY)
+          # and is deliberately NOT built here, so it must not be a build target.
+          cmake --build build --config Release --parallel --target omnisteam_core dwmapi
 
       - name: Extract Steam bootstrap (NSIS install hangs on CI)
         run: |
@@ -579,7 +599,7 @@ jobs:
       - name: Deploy proxy and launch Steam
         run: |
           CORE=$(find build -name 'libomnisteam.dll' | head -1)
-          PROXY=$(find build -name 'xinput1_4.dll' | head -1)
+          PROXY=$(find build -name 'dwmapi.dll' | head -1)
           [ -n "$CORE" ] && [ -n "$PROXY" ] || { echo "::error::core/proxy artifacts missing"; exit 1; }
           cp "$CORE" "$PROXY" "$PWD/steam-root/"
           export OMNISTEAM_CACHE_DIR=$(cygpath -m "$PWD/smoke-cache")

@@ -134,13 +134,18 @@ jobs:
         run: |
           mkdir -p dist/core dist/cli
           if [ "${{ runner.os }}" = "Windows" ]; then
+            # dwmapi.dll is the default injection entry point and is always
+            # built; xinput1_4.dll is opt-in (OMNISTEAM_BUILD_XINPUT_PROXY=OFF)
+            # and must not be a required artifact.
+            cp build/bin/Release/dwmapi.dll dist/core/ 2>/dev/null || true
+            cp build/bin/dwmapi.dll dist/core/ 2>/dev/null || true
             cp build/bin/Release/*xinput* dist/core/ 2>/dev/null || true
             cp build/bin/*xinput* dist/core/ 2>/dev/null || true
             cp build/bin/Release/*omnisteam.dll dist/core/ 2>/dev/null || true
             cp build/lib/*omnisteam.dll dist/core/ 2>/dev/null || true
             cp build/bin/Release/omnisteam.exe dist/cli/ 2>/dev/null || true
             cp build/bin/omnisteam.exe dist/cli/ 2>/dev/null || true
-            ls dist/core/xinput1_4.dll dist/core/libomnisteam.dll dist/cli/omnisteam.exe
+            ls dist/core/dwmapi.dll dist/core/libomnisteam.dll dist/cli/omnisteam.exe
           elif [ "${{ runner.os }}" = "macOS" ]; then
             cp build/lib/*omnisteam* dist/core/
             cp build/bin/omnisteam dist/cli/

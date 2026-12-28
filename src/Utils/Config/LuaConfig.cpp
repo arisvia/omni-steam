@@ -270,9 +270,9 @@ void RunLuaFile(const std::string& filePath, LuaData* target) {
     // its id half-registered.
     {
         const std::string stem = fs::path(filePath).stem().string();
-        const bool numeric = !stem.empty() && stem.size() <= 10 &&
-                             std::all_of(stem.begin(), stem.end(),
-                                         [](unsigned char c) { return c >= '0' && c <= '9'; });
+        const bool numeric =
+            !stem.empty() && stem.size() <= 10 &&
+            std::all_of(stem.begin(), stem.end(), [](unsigned char c) { return c >= '0' && c <= '9'; });
         if (numeric) {
             try {
                 const unsigned long parsed = std::stoul(stem);

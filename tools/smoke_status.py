@@ -52,7 +52,32 @@ CORE_ANCHORS = ["MarkLicenseAsChanged", "ProcessPendingLicenseUpdates"]
 # GetPackageInfo on Linux graduated too: the callee fingerprint now decodes
 # GCC's register-primed key compare, so the ELF TOML publishes it (0xf812a0).
 KNOWN_ISSUES = {}
-KNOWN_ISSUES_BY_PLATFORM = {}
+KNOWN_ISSUES_BY_PLATFORM = {
+    # The qualified literal CAppInfoCache::GetOrAddAppData is a Windows/MSVC
+    # spelling. It is ABSENT from both the Linux and the macOS steamclient
+    # (verified against the CI artifact binaries: zero occurrences; only the
+    # bare "GetOrAddAppData" exists, once per Mach-O slice). Derive therefore
+    # cannot publish the RVA, and validate_signatures' CROSS_CHECKS pairs this
+    # target with that same literal - so the second, independent mechanism is
+    # n/a on these platforms and publishing a bare-name RVA would ship with no
+    # cross-check. A missing RVA only disables the hook (the core logs a
+    # warning and reports false); a wrong one would hook unrelated code.
+    "linux": {
+        "GetOrAddAppDataHook": "qualified CAppInfoCache::GetOrAddAppData literal absent from the "
+                               "ELF client; no independent second mechanism to cross-check a RVA",
+    },
+    "macos": {
+        "GetOrAddAppDataHook": "qualified CAppInfoCache::GetOrAddAppData literal absent from the "
+                               "Mach-O client; no independent second mechanism to cross-check a RVA",
+        # The literal IS present in steamui.dylib (once per slice), but the
+        # tier-6 dual chain no longer yields a unique call site on the current
+        # client: 2 candidates on x86_64 (0x57d786, 0x57ef66) and 0 on arm64.
+        # The "exactly one candidate" rule vetoes publication; the M2 caller
+        # fingerprint needs narrowing, which is a derive change, not a probe fix.
+        "FillInAppOverview": "tier-6 dual chain is ambiguous on the current steamui.dylib "
+                             "(2 x86_64 / 0 arm64 call-site candidates); M2 fingerprint too wide",
+    },
+}
 
 # Live struct-layout evidence published by the core's own probes (HookStatus.h).
 # observed = times the client handed us a real object of that shape, matched =
