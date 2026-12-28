@@ -22,10 +22,15 @@ namespace fs = std::filesystem;
 namespace Manager {
 namespace {
 
+#if defined(OMNI_PLATFORM_WINDOWS)
 // Marks a Steam root whose dwmapi.dll / xinput1_4.dll were placed by this
 // installer. dwmapi.dll is a name other tools also claim there, so uninstall
-// only deletes it when this marker proves ownership.
+// only deletes it when this marker proves ownership. Every use sits inside a
+// Windows guard, so the definition does too: outside it, the Linux and macOS
+// legs see an unused constant and clang-tidy promotes that to an error via
+// WarningsAsErrors: 'clang-diagnostic-*'.
 constexpr const char* kDwmapiOwnershipMarker = "omnisteam-core.marker";
+#endif
 
 // Copies harvested signature TOMLs (tools/harvest_signatures.py output) from
 // a deployment sibling directory into the cache so PatternLoader can consume

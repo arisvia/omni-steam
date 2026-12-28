@@ -25,7 +25,13 @@ namespace {
 std::mutex g_autostartMutex;
 std::string g_testBackendDir; // empty = native OS backend
 
+#if defined(OMNI_PLATFORM_WINDOWS)
+// Only the Windows backend reads the Run key, so this lives inside the same
+// guard as its users: a constant defined outside it is unused on the Linux and
+// macOS legs, and clang-tidy promotes that to an error via
+// WarningsAsErrors: 'clang-diagnostic-*'.
 constexpr char kRunValueName[] = "OmniSteamDaemon";
+#endif
 
 std::string ResolveExecutable(const std::string& exePath) {
     return exePath.empty() ? OmniPlatform::Process::GetExecutablePath() : exePath;

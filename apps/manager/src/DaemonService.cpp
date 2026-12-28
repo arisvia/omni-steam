@@ -304,11 +304,17 @@ int DaemonService::RunDaemon(uint16_t webPort) {
     StartEventPolling();
 
     // 2. Start WebServer, then keep the daemon alive through the Windows tray.
-    bool serverStarted = WebServer::Start("127.0.0.1", webPort);
+    const bool serverStarted = WebServer::Start("127.0.0.1", webPort);
 #if defined(OMNI_PLATFORM_WINDOWS)
     if (serverStarted) {
         RunTrayLoop(webPort);
     }
+#else
+    // Only the Windows tray loop consumes this result; the loop below polls
+    // WebServer::IsRunning() regardless. Consume it here so the Linux and macOS
+    // legs do not trip clang-diagnostic-unused-variable, which
+    // WarningsAsErrors: 'clang-diagnostic-*' promotes to an error.
+    (void)serverStarted;
 #endif
     while (g_daemonRunning.load() && WebServer::IsRunning()) {
         std::this_thread::sleep_for(std::chrono::seconds(1));

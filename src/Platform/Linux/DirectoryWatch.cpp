@@ -50,7 +50,11 @@ bool DirectoryWatch::StartWatch(const std::vector<std::string>& directories, con
     }
 
     g_watching.store(true);
-    g_watchThread = std::thread([onChange, watchDescriptors, kMask]() mutable {
+    // kMask is a const int initialised with a constant expression, so it is
+    // usable inside the lambda without capturing it; capturing it anyway trips
+    // clang-diagnostic-unnecessary-lambda-capture, which
+    // WarningsAsErrors: 'clang-diagnostic-*' promotes to an error.
+    g_watchThread = std::thread([onChange, watchDescriptors]() mutable {
         char buffer[4096] __attribute__((aligned(__alignof__(struct inotify_event))));
         struct pollfd pfd = {g_inotifyFd, POLLIN, 0};
 
