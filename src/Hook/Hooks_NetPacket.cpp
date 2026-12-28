@@ -7,6 +7,7 @@
 #include <cstring>
 #include <deque>
 #include <future>
+#include <iterator>
 #include <mutex>
 #include <optional>
 #include <spdlog/spdlog.h>
@@ -90,6 +91,23 @@ std::unordered_map<uint64_t, std::shared_future<uint64_t>> g_ManifestFutures;
 std::unordered_map<uint64_t, uint64_t> g_ManifestInstantCodes;
 std::mutex g_ManifestMutex;
 
+// manifestGid -> (code we injected, how many times we have injected it).
+// Steam re-issues GetManifestRequestCode when the CDN rejects the code it was
+// given, so a GID that keeps coming back means the code we handed over is not
+// being accepted - the only signal available on this side of the CDN.
+struct InjectedCodeState {
+    uint64_t code = 0;
+    int attempts = 0;
+    std::chrono::steady_clock::time_point last;
+};
+std::unordered_map<uint64_t, InjectedCodeState> g_ManifestInjected;
+
+// Injections to tolerate before dropping a cached code. The first re-issue can
+// be a transient CDN or network failure, so one retry is not evidence; the
+// observed 401 case reached hundreds of attempts on a single stale code.
+constexpr int kManifestStaleAttempts = 3;
+constexpr auto kManifestStaleWindow = std::chrono::minutes(5);
+
 // Insertion order + TTL: Steam jobs that never receive a response (disconnect,
 // lost packet) would otherwise grow both maps without bound.
 std::deque<std::pair<uint64_t, std::chrono::steady_clock::time_point>> g_ManifestJobOrder;
@@ -102,6 +120,13 @@ void PruneStaleManifestJobs() {
         g_ManifestInstantCodes.erase(g_ManifestJobOrder.front().first);
         g_ManifestFutures.erase(g_ManifestJobOrder.front().first);
         g_ManifestJobOrder.pop_front();
+    }
+
+    // The per-GID state has no job to age it out, so drop entries that have
+    // gone quiet - a GID that succeeded simply stops asking, and its record
+    // would otherwise stay for the life of the process.
+    for (auto it = g_ManifestInjected.begin(); it != g_ManifestInjected.end();) {
+        it = (now - it->second.last > kManifestStaleWindow) ? g_ManifestInjected.erase(it) : std::next(it);
     }
 }
 
@@ -320,6 +345,36 @@ HOOK_FUNC(BBuildAndAsyncSendFrame, bool, void* pObject, int eWebSocketOpCode, ui
                     spdlog::debug("Hooks_NetPacket: Parsed GetManifestRequestCode request");
 
                     uint64_t cached = ManifestClient::GetCachedRequestCode(manifestId);
+
+                    // A GID asking again for a code we already injected means
+                    // the CDN refused it. Drop the cached code once the
+                    // repeats are past what a transient failure explains, so
+                    // this request goes back upstream instead of replaying a
+                    // code the CDN has stopped accepting.
+                    if (cached != 0) {
+                        bool stale = false;
+                        {
+                            std::lock_guard<std::mutex> lock(g_ManifestMutex);
+                            auto& st = g_ManifestInjected[manifestId];
+                            const auto now = std::chrono::steady_clock::now();
+                            if (st.code != cached || now - st.last > kManifestStaleWindow) {
+                                st.code = cached;
+                                st.attempts = 0;
+                            }
+                            st.last = now;
+                            stale = ++st.attempts > kManifestStaleAttempts;
+                            if (stale)
+                                g_ManifestInjected.erase(manifestId);
+                        }
+                        if (stale) {
+                            spdlog::warn("Hooks_NetPacket: GID {} re-requested a code {} times (App={} Depot={}); "
+                                         "invalidating cached code {} and re-querying upstream",
+                                         manifestId, kManifestStaleAttempts, appId, depotId, cached);
+                            ManifestClient::InvalidateRequestCode(manifestId);
+                            cached = 0;
+                        }
+                    }
+
                     if (cached != 0) {
                         std::lock_guard<std::mutex> lock(g_ManifestMutex);
                         g_ManifestInstantCodes[jobid_source] = cached;

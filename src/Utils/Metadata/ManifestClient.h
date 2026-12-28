@@ -28,4 +28,11 @@ bool IsNegativeCached(uint64_t manifestGid);
 void StoreRequestCode(uint64_t manifestGid, uint64_t code);
 void MarkRequestCodeFailed(uint64_t manifestGid);
 
+// Drops a cached request code and rewrites the disk cache without it, so the
+// next lookup goes back upstream. The disk file is append-only, so without
+// this a code the CDN has stopped accepting would be served forever: the
+// caller has no way to overwrite the record, and FetchManifestRequestCode
+// returns a cached code before it ever queries a provider.
+void InvalidateRequestCode(uint64_t manifestGid);
+
 } // namespace ManifestClient

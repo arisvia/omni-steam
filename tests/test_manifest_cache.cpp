@@ -107,6 +107,14 @@ void TestNegativeCacheGatesFetch() {
     OMNI_CHECK(code == 777);
 }
 
+void TestInvalidateRewritesDisk(const std::string& selfPath) {
+    ScopedTempDir cache("omni_manifest_invalidate");
+    // Child mode: a fresh process so the disk file is the only source of
+    // truth for the assertions - including the grandchild that must not see
+    // the dropped entry come back.
+    OMNI_CHECK(RunSelfMode(selfPath, "invalidate", cache.path()) == 0);
+}
+
 void TestDiskAppendFormat(const std::string& selfPath) {
     ScopedTempDir cache("omni_manifest_append");
     // The rewrite branch serializes the WHOLE in-memory positive cache, so
@@ -267,6 +275,38 @@ int ChildMode(const std::string& mode) {
         OMNI_CHECK(ManifestClient::GetCachedRequestCode(0xDD02) == 0);
         return 0;
     }
+    if (mode == "invalidate") {
+        // The append-only file is the trap this guards: dropping only the
+        // in-memory entry would let every later process read the stale code
+        // back off disk, which is how one rejected code was replayed hundreds
+        // of times. Invalidate must rewrite the file, not append to it.
+        ManifestClient::StoreRequestCode(0xCC01, 3001);
+        ManifestClient::StoreRequestCode(0xCC02, 3002);
+        ManifestClient::StoreRequestCode(0xCC03, 3003);
+
+        ManifestClient::InvalidateRequestCode(0xCC02);
+        OMNI_CHECK(ManifestClient::GetCachedRequestCode(0xCC02) == 0);
+        // Neighbours must survive - a rewrite, not a truncate.
+        OMNI_CHECK(ManifestClient::GetCachedRequestCode(0xCC01) == 3001);
+        OMNI_CHECK(ManifestClient::GetCachedRequestCode(0xCC03) == 3003);
+
+        // Unknown and zero GIDs are no-ops, not a file rewrite.
+        ManifestClient::InvalidateRequestCode(0xDEADBEEF);
+        ManifestClient::InvalidateRequestCode(0);
+        OMNI_CHECK(ManifestClient::GetCachedRequestCode(0xCC01) == 3001);
+        OMNI_CHECK(ManifestClient::GetCachedRequestCode(0xCC03) == 3003);
+
+        // The decisive check: a FRESH process must not see the dropped entry.
+        OMNI_CHECK(RunSelfMode(g_selfPath, "invalidated",
+                               fs::path(OmniPlatform::Paths::GetCacheDirectory())) == 0);
+        return 0;
+    }
+    if (mode == "invalidated") {
+        OMNI_CHECK(ManifestClient::GetCachedRequestCode(0xCC02) == 0);
+        OMNI_CHECK(ManifestClient::GetCachedRequestCode(0xCC01) == 3001);
+        OMNI_CHECK(ManifestClient::GetCachedRequestCode(0xCC03) == 3003);
+        return 0;
+    }
     return 2;
 }
 
@@ -290,6 +330,7 @@ int main(int argc, char** argv) {
 
         TestStoreAndPositiveLookup();
         TestNegativeCacheGatesFetch();
+        TestInvalidateRewritesDisk(g_selfPath);
         TestDiskAppendFormat(g_selfPath);
         TestCraftedFileLoadsBeyondCount(g_selfPath);
         TestMalformedDiskFileRejected(g_selfPath);

@@ -304,6 +304,39 @@ void MarkRequestCodeFailed(uint64_t manifestGid) {
     }
 }
 
+void InvalidateRequestCode(uint64_t manifestGid) {
+    if (manifestGid == 0)
+        return;
+
+    std::lock_guard<std::mutex> lock(g_cacheMutex);
+    LoadDiskCacheLocked();
+    if (g_positiveCache.erase(manifestGid) == 0)
+        return;  // nothing cached for this GID; leave the file untouched
+
+    // Rewrite rather than append: AppendDiskCache can only add records, so a
+    // stale entry would keep being read back by every future process even
+    // after the in-memory copy is dropped.
+    try {
+        std::string path = GetDiskCachePath();
+        std::vector<std::pair<uint64_t, uint64_t>> entries(g_positiveCache.begin(), g_positiveCache.end());
+        std::ofstream out(path, std::ios::binary | std::ios::trunc);
+        if (!out)
+            return;
+        uint32_t magic = 0x4D524351, version = 1;
+        uint32_t count = static_cast<uint32_t>(entries.size());
+        out.write(reinterpret_cast<const char*>(&magic), sizeof(magic));
+        out.write(reinterpret_cast<const char*>(&version), sizeof(version));
+        out.write(reinterpret_cast<const char*>(&count), sizeof(count));
+        for (const auto& [g, c] : entries) {
+            out.write(reinterpret_cast<const char*>(&g), sizeof(g));
+            out.write(reinterpret_cast<const char*>(&c), sizeof(c));
+        }
+        spdlog::info("ManifestClient: Invalidated request code for GID {}; {} entr(y/ies) remain", manifestGid,
+                     entries.size());
+    } catch (...) {
+    }
+}
+
 bool FetchManifestRequestCode(uint64_t manifestGid, uint64_t* outCode) {
     if (!outCode || manifestGid == 0)
         return false;
