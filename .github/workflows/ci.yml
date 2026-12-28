@@ -31,6 +31,10 @@ jobs:
   build:
     name: Build & Test on ${{ matrix.os }} (${{ matrix.arch }})
     runs-on: ${{ matrix.os }}
+    # Without this a stalled leg never fails, it just occupies a runner until
+    # someone notices: run 51932431020 ran 6h and 52214274434 3.5h before being
+    # cancelled by hand. Per-leg budgets live in the matrix.
+    timeout-minutes: ${{ matrix.timeout_minutes }}
     defaults:
       run:
         shell: bash
@@ -43,13 +47,24 @@ jobs:
             arch: x86_64
             cmake_args: "-DCMAKE_BUILD_TYPE=Release"
             run_lint: true
+            # Observed 35 min: build 516s + clang-tidy 1548s. The lint gate
+            # dominates this leg, so the budget has to cover it.
+            timeout_minutes: 60
           - os: windows-latest
             platform_id: windows-x64
             arch: x64
             cmake_args: "-DCMAKE_BUILD_TYPE=Release -A x64"
+            # Observed 8 min: build 412s + tests 35s.
+            timeout_minutes: 30
           - os: macos-latest
             platform_id: macos-universal
             arch: universal
+            # Observed: Build OmniSteam alone ran 52 min without finishing (the
+            # universal build compiles every TU twice, and BUILD_TESTS=ON adds
+            # 23 test targets that each recompile shared sources). Generous on
+            # purpose - the point is to turn an unbounded hang into a visible
+            # failure, not to fail a slow-but-progressing build.
+            timeout_minutes: 90
             # Fat binary: the Steam macOS client is an x86_64 process (Rosetta 2
             # on Apple Silicon), so the dylib must carry BOTH slices to load.
             # TLS/curl come from the universal macOS SDK (see CMakeLists.txt).
@@ -104,10 +119,16 @@ jobs:
         run: python tools/check_code.py
       - name: Build OmniSteam
         run: |
+          # Bound the concurrency instead of letting the generator pick. Bare
+          # --parallel measured 13-14 concurrent jobs on a 16-core host; the
+          # hosted runners are far smaller (public-repo specs: ubuntu 4 vCPU,
+          # windows 4 vCPU, macos-latest 3 vCPU / 7 GB), so an unbounded build
+          # oversubscribes them badly on a universal macOS compile. 4 is at or
+          # near the core count on all three legs.
           if [ "${{ runner.os }}" = "Linux" ]; then
             cmake --build build --config Release --parallel 2
           else
-            cmake --build build --config Release --parallel
+            cmake --build build --config Release --parallel 4
           fi
       # Static analysis runs on the Linux leg only: it needs the generated
       # headers + compile_commands.json from a completed build, and one
