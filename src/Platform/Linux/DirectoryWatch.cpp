@@ -19,8 +19,13 @@ int g_inotifyFd = -1;
 } // namespace
 
 bool DirectoryWatch::StartWatch(const std::vector<std::string>& directories, const Callback& onChange) {
-    if (g_watching.load())
-        return true;
+    // Same contract as the Windows and macOS backends: reject an empty root
+    // list and a null callback up front. A null std::function is only fatal
+    // once an event arrives, and the event loop below invokes onChange
+    // unconditionally, so accepting it here turned a caller mistake into a
+    // std::bad_function_call abort on the watch thread.
+    if (directories.empty() || !onChange || g_watching.load())
+        return false;
     g_inotifyFd = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
     if (g_inotifyFd < 0)
         return false;
