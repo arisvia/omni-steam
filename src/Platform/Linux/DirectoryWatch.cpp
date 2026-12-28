@@ -1,6 +1,8 @@
 #include <atomic>
+#include <chrono>
 #include <filesystem>
 #include <map>
+#include <memory>
 #include <poll.h>
 #include <string>
 #include <sys/inotify.h>
@@ -15,7 +17,17 @@ namespace OmniPlatform {
 namespace {
 std::atomic<bool> g_watching{false};
 std::thread g_watchThread;
-int g_inotifyFd = -1;
+
+// One watch generation. The thread is detached, so it cannot be joined; the
+// cancel flag lets it exit on its own and `closed` lets StopWatch wait until
+// the inotify descriptor is really released instead of returning while the
+// thread still holds it. That wait matters: a caller that removes the watched
+// directory right after StopWatch otherwise races a live poll() on it.
+struct WatchState {
+    std::atomic<bool> cancel{false};
+    std::atomic<bool> closed{false};
+};
+std::shared_ptr<WatchState> g_watchState;
 } // namespace
 
 bool DirectoryWatch::StartWatch(const std::vector<std::string>& directories, const Callback& onChange) {
@@ -26,8 +38,12 @@ bool DirectoryWatch::StartWatch(const std::vector<std::string>& directories, con
     // std::bad_function_call abort on the watch thread.
     if (directories.empty() || !onChange || g_watching.load())
         return false;
-    g_inotifyFd = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
-    if (g_inotifyFd < 0)
+    // The fd belongs to the watch thread, not to this call: StopWatch used to
+    // close the global while the detached thread could still be inside poll()
+    // on it, and a following StartWatch reused the same global name for a new
+    // fd. The thread closes its own descriptor once it observes its cancel flag.
+    const int inotifyFd = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
+    if (inotifyFd < 0)
         return false;
 
     // LuaConfig parses subdirectories recursively; watch them too, and pick up
@@ -35,7 +51,7 @@ bool DirectoryWatch::StartWatch(const std::vector<std::string>& directories, con
     std::map<int, std::string> watchDescriptors;
     const int kMask = IN_MODIFY | IN_CREATE | IN_DELETE | IN_CLOSE_WRITE | IN_MOVED_TO;
     auto addWatch = [&](const std::string& dir) {
-        int wd = inotify_add_watch(g_inotifyFd, dir.c_str(), kMask);
+        int wd = inotify_add_watch(inotifyFd, dir.c_str(), kMask);
         if (wd >= 0)
             watchDescriptors[wd] = dir;
     };
@@ -49,24 +65,25 @@ bool DirectoryWatch::StartWatch(const std::vector<std::string>& directories, con
     }
 
     if (watchDescriptors.empty()) {
-        close(g_inotifyFd);
-        g_inotifyFd = -1;
+        close(inotifyFd);
         return false;
     }
 
+    auto state = std::make_shared<WatchState>();
+    g_watchState = state;
     g_watching.store(true);
     // kMask is a const int initialised with a constant expression, so it is
     // usable inside the lambda without capturing it; capturing it anyway trips
     // clang-diagnostic-unnecessary-lambda-capture, which
     // WarningsAsErrors: 'clang-diagnostic-*' promotes to an error.
-    g_watchThread = std::thread([onChange, watchDescriptors]() mutable {
+    g_watchThread = std::thread([onChange, watchDescriptors, inotifyFd, kMask, state]() mutable {
         char buffer[4096] __attribute__((aligned(__alignof__(struct inotify_event))));
-        struct pollfd pfd = {g_inotifyFd, POLLIN, 0};
+        struct pollfd pfd = {inotifyFd, POLLIN, 0};
 
-        while (g_watching.load()) {
+        while (!state->cancel.load()) {
             int pollRet = poll(&pfd, 1, 500);
             if (pollRet > 0 && (pfd.revents & POLLIN)) {
-                ssize_t len = read(g_inotifyFd, buffer, sizeof(buffer));
+                ssize_t len = read(inotifyFd, buffer, sizeof(buffer));
                 if (len < 0)
                     continue;
 
@@ -81,14 +98,14 @@ bool DirectoryWatch::StartWatch(const std::vector<std::string>& directories, con
                             if (isDir && (event->mask & (IN_CREATE | IN_MOVED_TO))) {
                                 // A new subdirectory: watch it (and anything already
                                 // inside) so nested scripts hot-reload from now on.
-                                int wd = inotify_add_watch(g_inotifyFd, fullPath.c_str(), kMask);
+                                int wd = inotify_add_watch(inotifyFd, fullPath.c_str(), kMask);
                                 if (wd >= 0)
                                     watchDescriptors[wd] = fullPath;
                                 std::error_code ec;
                                 for (const auto& sub : std::filesystem::recursive_directory_iterator(fullPath, ec)) {
                                     if (sub.is_directory(ec)) {
                                         int swd =
-                                            inotify_add_watch(g_inotifyFd, sub.path().generic_string().c_str(), kMask);
+                                            inotify_add_watch(inotifyFd, sub.path().generic_string().c_str(), kMask);
                                         if (swd >= 0)
                                             watchDescriptors[swd] = sub.path().generic_string();
                                     }
@@ -100,6 +117,13 @@ bool DirectoryWatch::StartWatch(const std::vector<std::string>& directories, con
                 }
             }
         }
+        // The thread owns the descriptor and closes it here, after it has left
+        // poll(). StopWatch no longer touches it, so a re-arm cannot race a
+        // close against a live poll() or reuse the number for a new fd.
+        close(inotifyFd);
+        // Publish only after the descriptor is released, so a waiter that
+        // proceeds on this flag knows nothing is still polling it.
+        state->closed.store(true);
     });
     g_watchThread.detach();
 
@@ -110,11 +134,21 @@ void DirectoryWatch::StopWatch() {
     if (!g_watching.load())
         return;
     g_watching.store(false);
-    if (g_watchThread.joinable())
-        g_watchThread.join();
-    if (g_inotifyFd >= 0) {
-        close(g_inotifyFd);
-        g_inotifyFd = -1;
+    // Signal this generation only. The thread is detached and may still be
+    // inside poll() for up to 500ms, so it checks its own flag rather than the
+    // shared g_watching: a StartWatch between the clear and its next read would
+    // otherwise set it true again and leave two watchers running.
+    std::shared_ptr<WatchState> state = g_watchState;
+    if (!state) {
+        return;
+    }
+    state->cancel.store(true);
+    // Bounded: one poll timeout (500ms) plus the close, with slack.
+    for (int spin = 0; spin < 3000 && !state->closed.load(); ++spin) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    if (g_watchState == state) {
+        g_watchState.reset();
     }
 }
 

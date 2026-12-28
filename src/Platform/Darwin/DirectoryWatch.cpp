@@ -1,7 +1,9 @@
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <fcntl.h>
 #include <filesystem>
+#include <memory>
 #include <string>
 #include <sys/event.h>
 #include <sys/time.h>
@@ -17,6 +19,17 @@ namespace OmniPlatform {
 namespace {
 std::atomic<bool> g_watching{false};
 std::thread g_watchThread;
+
+// One watch generation. The thread is detached, so it cannot be joined; the
+// cancel flag lets it exit on its own and `closed` lets StopWatch wait until
+// the kqueue and directory fds are really released instead of returning while
+// the thread still holds them. That wait matters: a caller that removes the
+// watched directory right after StopWatch otherwise races a live kevent().
+struct WatchState {
+    std::atomic<bool> cancel{false};
+    std::atomic<bool> closed{false};
+};
+std::shared_ptr<WatchState> g_watchState;
 } // namespace
 
 bool DirectoryWatch::StartWatch(const std::vector<std::string>& directories, const Callback& onChange) {
@@ -66,11 +79,13 @@ bool DirectoryWatch::StartWatch(const std::vector<std::string>& directories, con
 
     kevent(kq, changeEvents.data(), static_cast<int>(changeEvents.size()), nullptr, 0, nullptr);
 
+    auto state = std::make_shared<WatchState>();
+    g_watchState = state;
     g_watching.store(true);
-    g_watchThread =
-        std::thread([directories, onChange, kq, fds = std::move(fds), watchedDirs = std::move(watchedDirs)]() mutable {
+    g_watchThread = std::thread(
+        [directories, onChange, kq, fds = std::move(fds), watchedDirs = std::move(watchedDirs), state]() mutable {
             int refreshCounter = 0;
-            while (g_watching.load()) {
+            while (!state->cancel.load()) {
                 struct timespec timeout{1, 0};
                 struct kevent eventList[16];
                 int nev = kevent(kq, nullptr, 0, eventList, 16, &timeout);
@@ -123,17 +138,36 @@ bool DirectoryWatch::StartWatch(const std::vector<std::string>& directories, con
                 close(fd);
             }
             close(kq);
+            // Publish only after every descriptor is released.
+            state->closed.store(true);
         });
     g_watchThread.detach();
     return true;
 }
 
 void DirectoryWatch::StopWatch() {
-    if (g_watching.load()) {
-        g_watching.store(false);
-        if (g_watchThread.joinable()) {
-            g_watchThread.join();
-        }
+    if (!g_watching.load()) {
+        return;
+    }
+    g_watching.store(false);
+    // Signal this generation only. The thread is detached and may still be
+    // inside kevent() for up to 1s, so it checks its own flag rather than the
+    // shared g_watching: a StartWatch between the clear and its next read would
+    // otherwise set it true again and leave two watchers running.
+    // TestStopSilencesAndRestartWorks re-arms after only 600ms, inside that
+    // window. The join() that used to sit here was dead code - a detached
+    // thread is never joinable.
+    std::shared_ptr<WatchState> state = g_watchState;
+    if (!state) {
+        return;
+    }
+    state->cancel.store(true);
+    // Bounded: one kevent timeout (1s) plus the close loop, with slack.
+    for (int spin = 0; spin < 5000 && !state->closed.load(); ++spin) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    if (g_watchState == state) {
+        g_watchState.reset();
     }
 }
 

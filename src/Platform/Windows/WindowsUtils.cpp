@@ -7,6 +7,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <memory>
 #include <sstream>
 #include <string>
 #include <thread>
@@ -21,6 +22,16 @@ namespace OmniPlatform {
 
 static std::atomic<bool> g_httpAllowInsecureTls{false};
 static std::atomic<bool> g_watchRunning{false};
+
+// One watch generation. The thread is detached, so it cannot be joined; the
+// cancel flag lets it exit on its own and `closed` lets StopWatch wait until
+// the notification handles are really released instead of guessing with a
+// fixed sleep.
+struct WatchState {
+    std::atomic<bool> cancel{false};
+    std::atomic<bool> closed{false};
+};
+static std::shared_ptr<WatchState> g_watchState;
 
 void Http::SetAllowInsecureTls(bool allowed) {
     g_httpAllowInsecureTls.store(allowed, std::memory_order_relaxed);
@@ -76,9 +87,18 @@ bool DirectoryWatch::StartWatch(const std::vector<std::string>& directories, con
         return false;
     }
 
+    // Two flags, not one: g_watchRunning keeps the "a watch is armed" contract
+    // that StartWatch checks, while `cancel` belongs to this generation alone.
+    // The thread is detached and blocked in WaitForMultipleObjects for up to
+    // 200ms, so it must not read the shared flag - after StopWatch clears it a
+    // new StartWatch sets it true again, and a thread waking in between would
+    // run forever alongside the new watcher, firing onChange twice per edit.
+    auto state = std::make_shared<WatchState>();
+    state->cancel.store(false);
+    g_watchState = state;
     g_watchRunning.store(true);
-    std::thread([watchedDirs, onChange, changeHandles]() {
-        while (g_watchRunning.load()) {
+    std::thread([watchedDirs, onChange, changeHandles, state]() {
+        while (!state->cancel.load()) {
             DWORD waitStatus =
                 WaitForMultipleObjects(static_cast<DWORD>(changeHandles.size()), changeHandles.data(), FALSE, 200);
             if (waitStatus >= WAIT_OBJECT_0 && waitStatus < WAIT_OBJECT_0 + changeHandles.size()) {
@@ -100,6 +120,11 @@ bool DirectoryWatch::StartWatch(const std::vector<std::string>& directories, con
         for (HANDLE h : changeHandles) {
             FindCloseChangeNotification(h);
         }
+        // Publish the fact that the handles are closed before signalling the
+        // waiter: a caller that removes the watched directory right after
+        // StopWatch must not race an open notification handle (that corrupted
+        // the heap).
+        state->closed.store(true);
         // ponytail: process teardown leaves the detached watcher to the OS; add a controlled
         // shutdown hook if explicit DLL hot-unload is ever required.
     }).detach();
@@ -108,10 +133,22 @@ bool DirectoryWatch::StartWatch(const std::vector<std::string>& directories, con
 
 void DirectoryWatch::StopWatch() {
     g_watchRunning.store(false);
-    // The detached thread owns the handles; give its bounded wait loop time
-    // to observe the flag and close them before a caller re-arms the watch.
-    // (POSIX backends join their thread; Windows cannot join a detached one.)
-    Sleep(250);
+    // The detached thread owns the handles, so wait for it to close them rather
+    // than sleeping a fixed 250ms: the wait loop is bounded at 200ms, but the
+    // close happens after it, and a caller re-arming or deleting the directory
+    // meanwhile used to race an open handle.
+    std::shared_ptr<WatchState> state = g_watchState;
+    if (!state) {
+        return;
+    }
+    state->cancel.store(true);
+    // Bounded: one wait-loop timeout plus the close loop, with generous slack.
+    for (int spin = 0; spin < 2000 && !state->closed.load(); ++spin) {
+        Sleep(1);
+    }
+    if (g_watchState == state) {
+        g_watchState.reset();
+    }
 }
 
 namespace {
