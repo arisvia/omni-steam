@@ -105,6 +105,10 @@ int main() {
     std::cout << "Running OmniSteam DepotKeyStore Tests...\n";
     TestDepotKeyStoreInvalidPaths();
     TestDepotKeyStore();
+    // Join the background refresh before returning: it rewrites the global
+    // record vector, and letting it run into static destruction segfaulted
+    // once the database grew to ~176k entries.
+    Manager::DepotKeyStore::Shutdown();
     std::cout << "All DepotKeyStore Tests Passed!\n";
     return 0;
 }

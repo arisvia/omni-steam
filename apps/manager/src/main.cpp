@@ -92,6 +92,7 @@ int main(int argc, char* argv[]) {
                 }
             }
             Manager::DepotKeyStore::Initialize();
+            Manager::DepotKeyStore::ScopedShutdown depotKeyGuard; // joins the refresh on any return path
             return Manager::DaemonService::RunDaemon(port);
         }
 
@@ -123,6 +124,7 @@ int main(int argc, char* argv[]) {
         // 2. Doctor Diagnostics
         if (cmd == "doctor" || cmd == "diagnose" || cmd == "check") {
             Manager::DepotKeyStore::Initialize();
+            Manager::DepotKeyStore::ScopedShutdown depotKeyGuard; // joins the refresh on any return path
             auto report = Manager::Doctor::RunDiagnostics();
             Manager::Doctor::PrintReport(report);
             return report.overallHealthy ? 0 : 1;
@@ -211,6 +213,7 @@ int main(int argc, char* argv[]) {
         // 5. Unlock Game directly
         if (cmd == "unlock" && argc > 2) {
             Manager::DepotKeyStore::Initialize();
+            Manager::DepotKeyStore::ScopedShutdown depotKeyGuard; // joins the refresh on any return path
             uint32_t appId = 0;
             std::string inputArg = argv[2];
             bool isNumeric = !inputArg.empty() && std::all_of(inputArg.begin(), inputArg.end(), ::isdigit);
@@ -353,6 +356,7 @@ int main(int argc, char* argv[]) {
         // 9. Denuvo Ticket Import
         if (cmd == "import-ticket" && argc > 2) {
             Manager::DepotKeyStore::Initialize();
+            Manager::DepotKeyStore::ScopedShutdown depotKeyGuard; // joins the refresh on any return path
             std::string ticketPath = argv[2];
             std::cout << "[OmniSteam] Importing Denuvo ticket from " << ticketPath << "...\n";
             std::ifstream in(ticketPath, std::ios::binary);
@@ -502,6 +506,9 @@ int main(int argc, char* argv[]) {
 
     // Initialize depot keys (may load the local cache and refresh from CDN)
     Manager::DepotKeyStore::Initialize();
+    // Joins the background refresh on every return path below, including the
+    // early return when the port cannot be bound.
+    Manager::DepotKeyStore::ScopedShutdown depotKeyGuard;
 
     uint16_t port = 8080;
     if (argc > 1) {

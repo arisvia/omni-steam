@@ -186,12 +186,45 @@ bool FetchAndApplyRemoteKeys(size_t minCount, const std::string& targetCacheFile
     return false;
 }
 
+// The most recent refresh thread, joined by Shutdown(). Before this existed the
+// thread was detached outright, which left it rewriting g_records (resize +
+// memcpy + sort over ~176k entries) while the process was already tearing that
+// global down - a SEGFAULT on exit once the database grew large enough for the
+// swap to outlive main(). DepotKeyStore is only linked into the manager CLI,
+// never the injected core, so joining here cannot reintroduce the DLL-unload
+// abort that 5160120 removed elsewhere.
+std::thread g_backgroundUpdate;
+std::mutex g_backgroundMutex;
+
+// Called by Initialize with g_storeMutex held, so it must not join: the
+// previous refresh takes g_storeMutex around its record swap, and waiting for
+// it here would deadlock. Only the handle is released; Shutdown() is what
+// actually waits, and it runs with no store lock held.
 void TriggerAsyncBackgroundUpdate(size_t localCount, const std::string& targetCacheFile) {
-    std::thread([localCount, targetCacheFile]() {
+    std::lock_guard<std::mutex> guard(g_backgroundMutex);
+    if (g_backgroundUpdate.joinable()) {
+        g_backgroundUpdate.detach();
+    }
+    g_backgroundUpdate = std::thread([localCount, targetCacheFile]() {
         FetchAndApplyRemoteKeys(localCount, targetCacheFile, /*storeLockHeld=*/false);
-    }).detach();
+    });
 }
 } // namespace
+
+void DepotKeyStore::Shutdown() {
+    // Never called with g_storeMutex held: the thread takes it around the
+    // record swap, so waiting while holding it would deadlock.
+    std::lock_guard<std::mutex> guard(g_backgroundMutex);
+    if (g_backgroundUpdate.joinable()) {
+        g_backgroundUpdate.join();
+    }
+}
+
+DepotKeyStore::ScopedShutdown::ScopedShutdown() = default;
+
+DepotKeyStore::ScopedShutdown::~ScopedShutdown() {
+    DepotKeyStore::Shutdown();
+}
 
 void DepotKeyStore::Initialize(const std::string& binFilePath) {
     std::lock_guard<std::mutex> lock(g_storeMutex);
