@@ -13,6 +13,10 @@ void ReloadDirectories(const std::vector<std::string>& dirPaths);
 void ParseFile(const std::string& filePath);
 // True when the id is a configured app OR depot.
 bool Has(uint32_t id);
+// True only for ids registered as apps (addappid without a key). Depot ids
+// carry decryption keys and are not games, so callers that mean "is this a
+// game the user asked for" must not treat them as apps.
+bool IsConfiguredApp(uint32_t id);
 std::vector<uint8_t> GetDecryptionKey(uint32_t depotId);
 std::unordered_map<uint32_t, std::vector<uint8_t>> GetDepotKeys();
 std::string GetManifestId(uint32_t depotId);

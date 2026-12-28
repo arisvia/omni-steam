@@ -28,6 +28,11 @@ std::mutex g_dlcMutex;
 std::unordered_set<uint32_t> g_knownDlcs;
 std::unordered_map<uint32_t, std::vector<uint32_t>> g_baseAppToDlcs;
 std::unordered_set<uint32_t> g_pendingFetches;
+// Bases whose metadata was read successfully, including those that turned
+// out to have no DLC. Without this an app with no DLC is re-queried on
+// every CheckAppOwnership call - observed re-querying one app 7 times in
+// 35s. A FAILED lookup is deliberately not recorded, so it retries.
+std::unordered_set<uint32_t> g_completedFetches;
 bool g_initialized = false;
 
 std::string GetDlcCachePath() {
@@ -297,7 +302,8 @@ void DlcStore::AsyncFetchAppDlcs(uint32_t baseAppId) {
 
     {
         std::lock_guard<std::mutex> lock(g_dlcMutex);
-        if (g_baseAppToDlcs.contains(baseAppId) || g_pendingFetches.contains(baseAppId)) {
+        if (g_baseAppToDlcs.contains(baseAppId) || g_pendingFetches.contains(baseAppId) ||
+            g_completedFetches.contains(baseAppId)) {
             return;
         }
         g_pendingFetches.insert(baseAppId);
@@ -339,6 +345,11 @@ void DlcStore::AsyncFetchAppDlcs(uint32_t baseAppId) {
         {
             std::lock_guard<std::mutex> lock(g_dlcMutex);
             g_pendingFetches.erase(baseAppId);
+            // Only a source that actually answered counts as done; a network
+            // failure must stay retryable.
+            if (storeOk || picsOk) {
+                g_completedFetches.insert(baseAppId);
+            }
         }
 
         if (!fetchedDlcs.empty()) {

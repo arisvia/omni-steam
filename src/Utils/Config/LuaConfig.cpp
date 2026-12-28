@@ -13,6 +13,7 @@ extern "C" {
 #include <lua.h>
 #include <lualib.h>
 }
+#include <algorithm>
 #include <filesystem>
 #include <mutex>
 #include <spdlog/spdlog.h>
@@ -32,6 +33,11 @@ struct LuaData {
     std::unordered_map<uint32_t, std::string> statSteamIds;
     std::unordered_map<uint32_t, std::string> legacyCdKeys;
     std::string eticketUrl;
+    // Base games, taken from the script filename ("105600.lua" -> 105600).
+    // unlockedApps cannot serve this purpose: a keyed addappid registers BOTH a
+    // depot key and an unlock, so depot ids sit in unlockedApps too, and only a
+    // game has DLC to discover.
+    std::unordered_set<uint32_t> baseApps;
 };
 
 std::mutex g_luaMutex;
@@ -259,6 +265,26 @@ void RegisterLuaApi(lua_State* L, LuaData* target) {
 }
 
 void RunLuaFile(const std::string& filePath, LuaData* target) {
+    // The script filename is the base game: "105600.lua" -> 105600. Recorded
+    // BEFORE the file runs so a script that fails to parse still cannot leave
+    // its id half-registered.
+    {
+        const std::string stem = fs::path(filePath).stem().string();
+        const bool numeric = !stem.empty() && stem.size() <= 10 &&
+                             std::all_of(stem.begin(), stem.end(),
+                                         [](unsigned char c) { return c >= '0' && c <= '9'; });
+        if (numeric) {
+            try {
+                const unsigned long parsed = std::stoul(stem);
+                if (parsed > 0 && parsed <= 0xFFFFFFFFul) {
+                    std::lock_guard<std::mutex> lock(g_luaMutex);
+                    target->baseApps.insert(static_cast<uint32_t>(parsed));
+                }
+            } catch (...) {
+            }
+        }
+    }
+
     lua_State* L = luaL_newstate();
     if (!L)
         return;
@@ -339,6 +365,12 @@ bool Has(uint32_t id) {
     const LuaData& active = g_slots[g_activeSlot];
     return active.unlockedApps.find(id) != active.unlockedApps.end() ||
            active.depotKeys.find(id) != active.depotKeys.end();
+}
+
+bool IsConfiguredApp(uint32_t id) {
+    std::lock_guard<std::mutex> lock(g_luaMutex);
+    const LuaData& active = g_slots[g_activeSlot];
+    return active.baseApps.contains(id);
 }
 std::vector<uint8_t> GetDecryptionKey(uint32_t depotId) {
     std::lock_guard<std::mutex> lock(g_luaMutex);

@@ -143,7 +143,12 @@ inline constexpr uint32_t kSteamDefaultInjectedPackageCount = 1;
 inline constexpr uint32_t kSteamAppStateReadyToInstall = 1;
 // OmniSteam Binary DLC Cache Header
 inline constexpr uint32_t kSteamDlcCacheMagic = 0x4F4D4443; // 'OMDC' (OmniSteam DLC Cache)
-inline constexpr uint32_t kSteamDlcCacheVersion = 1;
+// v2: entries are now the UNION of store appdetails and public PICS. A v1 cache
+// was filled from the store alone, so it is missing exactly the pre-order and
+// delisted DLC this feature exists to reach - and because a cached base is
+// never re-queried, those bases would never be corrected. Bumping the version
+// discards v1 caches so every base is re-derived from both sources once.
+inline constexpr uint32_t kSteamDlcCacheVersion = 2;
 
 // Steam Client Internal Callback IDs
 inline constexpr int32_t k_iCallback_SteamServersConnected = 101;

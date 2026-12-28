@@ -379,7 +379,10 @@ HOOK_FUNC(CheckAppOwnership, bool, void* pObj, uint32_t appId, void* pOwn) {
         // configured via Lua. Discovering for every owned game would grow the
         // injection set unboundedly (Half-Life, Portal, ...) and re-pollute
         // the license view with titles the user never asked to unlock.
-        if (Config::IsAutoUnlockDlcEnabled() && LuaConfig::Has(appId)) {
+        // Only base games have DLC to discover. Has() is true for depot ids too
+        // (a keyed addappid registers both a key and an unlock), which sent 39
+        // pointless metadata lookups at startup for depot ids like 105601.
+        if (Config::IsAutoUnlockDlcEnabled() && LuaConfig::IsConfiguredApp(appId)) {
             Metadata::DlcStore::AsyncFetchAppDlcs(appId);
         }
         return true;
