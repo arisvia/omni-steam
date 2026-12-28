@@ -102,13 +102,30 @@ SOCKET ConnectToServer() {
     tv.tv_sec = 2;
     setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&tv), sizeof(tv));
 #endif
+#if defined(SO_NOSIGPIPE)
+    // macOS has no MSG_NOSIGNAL, so the signal is suppressed per socket. The
+    // server closes after a 413 while these tests may still be writing, which
+    // would otherwise terminate the test process.
+    const int one = 1;
+    setsockopt(s, SOL_SOCKET, SO_NOSIGPIPE, reinterpret_cast<const char*>(&one), sizeof(one));
+#endif
     return s;
 }
 
 bool SendAll(SOCKET s, const std::string& data) {
     size_t sent = 0;
     while (sent < data.size()) {
+        // These tests deliberately write to a peer that may already be gone
+        // (TestOversizedWireBody keeps pushing until the 413 arrives; the
+        // server stops reading and then closes). Without MSG_NOSIGNAL that
+        // raises SIGPIPE and kills the test process on macOS and Linux, whose
+        // default disposition terminates. The server suppresses the same
+        // signal for its own writes; the client side has to do it here.
+#if defined(MSG_NOSIGNAL)
+        int n = send(s, data.data() + sent, static_cast<int>(data.size() - sent), MSG_NOSIGNAL);
+#else
         int n = send(s, data.data() + sent, static_cast<int>(data.size() - sent), 0);
+#endif
         if (n <= 0)
             return false;
         sent += static_cast<size_t>(n);

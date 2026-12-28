@@ -118,7 +118,16 @@ bool SendAll(SOCKET clientSocket, const std::string& data) {
     size_t sent = 0;
     while (sent < data.size()) {
         int chunk = static_cast<int>((data.size() - sent > 0x7FFFFFFF) ? 0x7FFFFFFF : (data.size() - sent));
+        // MSG_NOSIGNAL on Linux/BSD: a peer that already went away (client
+        // disconnect, receive timeout) makes send() raise SIGPIPE, whose
+        // default disposition terminates the whole manager process. macOS has
+        // no MSG_NOSIGNAL and is covered by SO_NOSIGPIPE in
+        // ApplySocketOptions below.
+#if defined(MSG_NOSIGNAL)
+        int n = send(clientSocket, data.data() + sent, chunk, MSG_NOSIGNAL);
+#else
         int n = send(clientSocket, data.data() + sent, chunk, 0);
+#endif
         if (n <= 0)
             return false;
         sent += static_cast<size_t>(n);
@@ -126,7 +135,7 @@ bool SendAll(SOCKET clientSocket, const std::string& data) {
     return true;
 }
 
-void ApplyReceiveTimeout(SOCKET socket) {
+void ApplySocketOptions(SOCKET socket) {
 #if defined(OMNI_PLATFORM_WINDOWS)
     DWORD timeoutMs = kRecvTimeoutSeconds * 1000;
     setsockopt(socket, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&timeoutMs), sizeof(timeoutMs));
@@ -136,10 +145,17 @@ void ApplyReceiveTimeout(SOCKET socket) {
     tv.tv_usec = 0;
     setsockopt(socket, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&tv), sizeof(tv));
 #endif
+#if defined(SO_NOSIGPIPE)
+    // macOS: MSG_NOSIGNAL does not exist, so suppress SIGPIPE per socket. This
+    // must be set on the ACCEPTED socket - SO_NOSIGPIPE is not inherited from
+    // the listener.
+    const int one = 1;
+    setsockopt(socket, SOL_SOCKET, SO_NOSIGPIPE, reinterpret_cast<const char*>(&one), sizeof(one));
+#endif
 }
 
 void HandleClient(SOCKET clientSocket) {
-    ApplyReceiveTimeout(clientSocket);
+    ApplySocketOptions(clientSocket);
 
     std::string request;
     RequestReadStatus readStatus = ReadFullRequest(clientSocket, request);
