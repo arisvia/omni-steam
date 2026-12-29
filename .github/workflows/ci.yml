@@ -143,29 +143,14 @@ jobs:
       - name: Run Unit Tests
         run: |
           ctest --test-dir build --output-on-failure -C Release
-      - name: Run Unit Tests (macOS x86_64 slice under Rosetta)
-        if: runner.os == 'macOS'
-        run: |
-          # The Steam macOS client is an x86_64 process (Rosetta 2); the arm64
-          # host's native ctest above never exercises the slice users load.
-          # Test binaries are universal, so the suite can run again as x86_64 -
-          # but only if a ctest that CAN run as x86_64 exists. The runner's
-          # ctest is an arm64-only Homebrew build, and arch -x86_64 on it dies
-          # with "posix_spawnp: ctest: Bad CPU type in executable" before any
-          # test starts, so this step has never actually run the suite.
-          if ! arch -x86_64 /usr/bin/true 2>/dev/null; then
-            echo "::warning::Rosetta 2 unavailable on this runner; skipping the x86_64 unit-test pass"
-            exit 0
-          fi
-          if ! arch -x86_64 ctest --version >/dev/null 2>&1; then
-            # Not a test failure: the driver cannot execute at all under
-            # Rosetta. The x86_64 slice of the library is still covered against
-            # a real client by the hook-smoke Rosetta job, which injects into
-            # the x86_64 steam_osx process and verifies the hooks attach.
-            echo "::warning::ctest has no x86_64 slice on this runner; skipping the x86_64 unit-test pass (hook-smoke covers the x86_64 slice against a real client)"
-            exit 0
-          fi
-          arch -x86_64 ctest --test-dir build --output-on-failure -C Release
+      # The x86_64 slice of the macOS library is NOT unit-tested here. The
+      # runner's ctest is an arm64-only Homebrew build, so `arch -x86_64 ctest`
+      # dies with "Bad CPU type in executable" before any test starts - a step
+      # that could only ever warn. That slice is covered for real by the
+      # hook-smoke Rosetta job, which injects into the x86_64 steam_osx process
+      # (still universal: steamclient.dylib carries both slices) and verifies
+      # the hooks attach. Re-add a step here only if a runner image ships an
+      # x86_64-capable ctest.
 
       - name: Package Distributables
         run: |
