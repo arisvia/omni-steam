@@ -11,7 +11,7 @@ struct LaunchResult {
 };
 
 // Launch Steam with platform injection active: Windows uses the deployed
-// xinput1_4 proxy; Linux prepends LD_PRELOAD=<steam>/ubuntu12_64/libomnisteam.so;
+// dwmapi.dll proxy (xinput1_4.dll is opt-in); Linux prepends LD_PRELOAD=<steam>/ubuntu12_64/libomnisteam.so;
 // macOS prepends DYLD_INSERT_LIBRARIES=<steam>/libomnisteam.dylib and execs
 // steam_osx directly (open -a does not forward env vars). Refuses a second
 // instance while Steam is running.

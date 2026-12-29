@@ -83,12 +83,25 @@ void TestXInputProxyDefinitions() {
     std::cout << "[PASS] TestXInputProxyDefinitions\n";
 }
 
+void TestBuildAndLaunchContracts() {
+    const std::string cmake = ReadTestFile(ResolvePath("CMakeLists.txt"));
+    OMNI_CHECK(cmake.find("cmake/UpdateBuildInfo.cmake") != std::string::npos);
+    OMNI_CHECK(cmake.find("add_custom_target(omnisteam_build_info ALL") != std::string::npos);
+    OMNI_CHECK(!ReadTestFile(ResolvePath("cmake/UpdateBuildInfo.cmake")).empty());
+
+    const std::string launcher = ReadTestFile(ResolvePath("apps/manager/src/SteamLauncher.cpp"));
+    OMNI_CHECK(launcher.find("the dwmapi.dll proxy injects the core automatically") != std::string::npos);
+    OMNI_CHECK(launcher.find("the xinput1_4 proxy") == std::string::npos);
+    std::cout << "[PASS] TestBuildAndLaunchContracts\n";
+}
+
 int main() {
     std::cout << "Running OmniSteam Packaging & Decky Integration Tests...\n";
     TestPackagingDefinitions();
     TestDeckyPluginSchema();
     TestSignatureAssetsIntegrity();
     TestXInputProxyDefinitions();
+    TestBuildAndLaunchContracts();
     std::cout << "All Packaging & Integration Tests Passed!\n";
     return 0;
 }

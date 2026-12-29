@@ -126,7 +126,7 @@ LaunchResult SteamLauncher::Launch() {
     }
 
 #if defined(OMNI_PLATFORM_WINDOWS)
-    // The xinput1_4 proxy in the Steam root loads the core automatically; a
+    // The dwmapi.dll proxy in the Steam root loads the core automatically; a
     // plain launch with the Steam working directory is all that is needed.
     const fs::path exe = fs::path(steamPath) / "steam.exe";
     if (!fs::exists(exe)) {
@@ -143,7 +143,7 @@ LaunchResult SteamLauncher::Launch() {
     CloseHandle(pi.hThread);
     CloseHandle(pi.hProcess);
     spdlog::info("SteamLauncher: launched steam.exe (proxy DLL injection)");
-    return {true, "Steam launched; the xinput1_4 proxy injects the core automatically"};
+    return {true, "Steam launched; the dwmapi.dll proxy injects the core automatically"};
 #elif defined(OMNI_PLATFORM_LINUX)
     const fs::path lib = fs::path(steamPath) / "ubuntu12_64" / "libomnisteam.so";
     if (!fs::exists(lib)) {

@@ -8,12 +8,19 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <memory>
+#include <mutex>
+#include <spdlog/logger.h>
+#include <spdlog/sinks/base_sink.h>
+#include <spdlog/spdlog.h>
 #include <string>
 #include <thread>
 #include <vector>
 
+#include "OmniPlatform/OmniEndpoints.h"
 #include "OmniPlatform/OmniPlatform.h"
 
+#include "Utils/Config/Config.h"
 #include "Utils/Config/LuaConfig.h"
 
 #ifdef _WIN32
@@ -239,6 +246,58 @@ void TestRuntimeSetterEraseSemantics() {
     OMNI_CHECK(LuaConfig::GetStatSteamId(42).empty());
 }
 
+class CapturingSink : public spdlog::sinks::base_sink<std::mutex> {
+protected:
+    void sink_it_(const spdlog::details::log_msg& msg) override { levels.push_back(msg.level); }
+    void flush_() override {}
+
+public:
+    std::vector<spdlog::level::level_enum> levels;
+};
+
+void TestMissingTomlKeepsDefaultsQuietly() {
+    auto defaultLogger = spdlog::default_logger();
+    const auto origLevel = defaultLogger->level();
+    auto defaultSink = std::make_shared<CapturingSink>();
+    defaultLogger->sinks().push_back(defaultSink);
+    defaultLogger->set_level(spdlog::level::debug);
+
+    ScopedTempDir dir("omni_config_missing");
+    Config::Load((dir.path() / "omnisteam.toml").generic_string());
+
+    // Missing file after a prior valid config: snapshot is preserved, not reset.
+    const auto cfgPath = dir.path() / "omnisteam.toml";
+    {
+        std::ofstream out(cfgPath);
+        out << "[stats]\nenable_api = false\n";
+    }
+    Config::Load(cfgPath.generic_string());
+    fs::remove(cfgPath);
+    Config::Load(cfgPath.generic_string());
+
+    defaultLogger->sinks().pop_back();
+    defaultLogger->set_level(origLevel);
+
+    OMNI_CHECK(!Config::IsStatsApiEnabled());
+    OMNI_CHECK(!defaultSink->levels.empty());
+    for (auto lvl : defaultSink->levels) {
+        OMNI_CHECK(lvl < spdlog::level::warn);
+    }
+
+    // Loading a valid TOML with only [lua] restores the default preset values.
+    ScopedTempDir freshDir("omni_config_defaults");
+    const auto freshPath = freshDir.path() / "defaults.toml";
+    {
+        std::ofstream out(freshPath);
+        out << "[lua]\npaths = []\n";
+    }
+    Config::Load(freshPath.generic_string());
+    OMNI_CHECK(Config::GetManifestApiUrl() == OmniEndpoints::Manifest::kDefaultUpstream);
+    OMNI_CHECK(Config::IsStatsApiEnabled());
+    OMNI_CHECK(Config::IsAutoUnlockDlcEnabled());
+    OMNI_CHECK(Config::GetLuaPaths().empty());
+}
+
 } // namespace
 
 int main() {
@@ -249,6 +308,7 @@ int main() {
         TestReloadSnapshotSwap();
         TestConcurrentReadersSeeWholeSnapshots();
         TestRuntimeSetterEraseSemantics();
+        TestMissingTomlKeepsDefaultsQuietly();
     } catch (const std::exception& e) {
         // A throwing helper is a test failure, never a silent terminate.
         std::fprintf(stderr, "[FAIL] unexpected exception: %s\n", e.what());

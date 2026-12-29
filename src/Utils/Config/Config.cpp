@@ -1,5 +1,6 @@
 #include "Config.h"
 
+#include <filesystem>
 #include <mutex>
 #include <spdlog/spdlog.h>
 #include <string>
@@ -55,6 +56,13 @@ ConfigSnapshot ParseConfig(const std::string& configPath) {
 namespace Config {
 
 void Load(const std::string& configPath) {
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(std::filesystem::path(configPath), ec)) {
+        // An absent omnisteam.toml simply means default configuration; keeping
+        // the current snapshot is expected and must not warn on every startup.
+        spdlog::debug("OmniSteam config file not present ({}); keeping default configuration", configPath);
+        return;
+    }
     try {
         ConfigSnapshot next = ParseConfig(configPath);
         const bool allowInsecureTls = next.allowInsecureTls;

@@ -41,24 +41,34 @@ endif()
 set(CMAKE_LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/lib)
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
 
-# Extract Git Commit Hash
-execute_process(
-    COMMAND git rev-parse --short HEAD
-    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
-    OUTPUT_VARIABLE GIT_COMMIT_HASH
-    OUTPUT_STRIP_TRAILING_WHITESPACE
-    ERROR_QUIET
+# Stamped on every build rather than only at configure time, so incremental
+# builds after `git commit` do not embed a stale commit hash.
+find_package(Git QUIET)
+set(OMNISTEAM_BUILD_INFO_HEADER "${CMAKE_CURRENT_BINARY_DIR}/generated/OmniPlatform/OmniBuildInfo.h")
+set(OMNISTEAM_UPDATE_BUILD_INFO_ARGS
+    -DGIT_EXECUTABLE=${GIT_EXECUTABLE}
+    -DSOURCE_DIR=${CMAKE_SOURCE_DIR}
+    -DTEMPLATE=${CMAKE_CURRENT_SOURCE_DIR}/cmake/OmniBuildInfo.h.in
+    -DOUTPUT=${OMNISTEAM_BUILD_INFO_HEADER}
+    -DPROJECT_VERSION=${PROJECT_VERSION}
+    -DPROJECT_VERSION_MAJOR=${PROJECT_VERSION_MAJOR}
+    -DPROJECT_VERSION_MINOR=${PROJECT_VERSION_MINOR}
+    -DPROJECT_VERSION_PATCH=${PROJECT_VERSION_PATCH}
 )
-if(NOT GIT_COMMIT_HASH)
-    set(GIT_COMMIT_HASH "unknown")
+execute_process(
+    COMMAND ${CMAKE_COMMAND} ${OMNISTEAM_UPDATE_BUILD_INFO_ARGS}
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/UpdateBuildInfo.cmake
+    RESULT_VARIABLE BUILD_INFO_INIT_RESULT
+)
+if(NOT BUILD_INFO_INIT_RESULT EQUAL 0)
+    message(FATAL_ERROR "Initial OmniBuildInfo.h generation failed (exit ${BUILD_INFO_INIT_RESULT})")
 endif()
 
-string(TIMESTAMP BUILD_TIMESTAMP "%Y-%m-%d %H:%M:%S UTC" UTC)
-
-configure_file(
-    "${CMAKE_CURRENT_SOURCE_DIR}/cmake/OmniBuildInfo.h.in"
-    "${CMAKE_CURRENT_BINARY_DIR}/generated/OmniPlatform/OmniBuildInfo.h"
-    @ONLY
+add_custom_target(omnisteam_build_info ALL
+    COMMAND ${CMAKE_COMMAND} ${OMNISTEAM_UPDATE_BUILD_INFO_ARGS}
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/UpdateBuildInfo.cmake
+    COMMENT "Checking Git commit for OmniBuildInfo.h"
+    VERBATIM
 )
 include_directories("${CMAKE_CURRENT_BINARY_DIR}/generated")
 # MinGW: statically link the GCC runtime so executables do not depend on
@@ -369,6 +379,7 @@ if(APPLE)
     list(APPEND OMNISTEAM_SOURCES src/Platform/Darwin/SpawnInterpose.cpp)
 endif()
 add_library(omnisteam_core SHARED ${OMNISTEAM_SOURCES})
+add_dependencies(omnisteam_core omnisteam_build_info)
 omni_apply_strict_warnings(omnisteam_core)
 set_target_properties(omnisteam_core PROPERTIES
     OUTPUT_NAME "omnisteam"
@@ -461,6 +472,7 @@ set(MANAGER_SOURCES
     apps/manager/src/Autostart.cpp
 )
 add_executable(omnisteam_cli ${MANAGER_SOURCES})
+add_dependencies(omnisteam_cli omnisteam_build_info)
 omni_apply_strict_warnings(omnisteam_cli)
 set_target_properties(omnisteam_cli PROPERTIES
     OUTPUT_NAME "omnisteam"
@@ -554,6 +566,7 @@ if(BUILD_TESTS)
         apps/manager/src/Autostart.cpp
     )
     add_library(omnisteam_manager_test_support STATIC ${OMNISTEAM_MANAGER_TEST_SUPPORT_SOURCES})
+    add_dependencies(omnisteam_manager_test_support omnisteam_build_info)
     omni_apply_strict_warnings(omnisteam_manager_test_support)
     target_include_directories(omnisteam_manager_test_support PUBLIC apps/manager/src)
     target_link_libraries(omnisteam_manager_test_support PUBLIC
