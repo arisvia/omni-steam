@@ -179,7 +179,14 @@ def extract_keys_from_text(
         ):
             skipped.append((did, clean[:16] + "...", "appid_not_in_setManifestid"))
             return
-        # Filter known redistributable / bogus ids only when from non-key.vdf sources
+        # Reject uint32 overflow / too-small ids and all-zero placeholder keys
+        # (an all-zero key is non-empty in DepotKeyStore lookups and would be used as a real key).
+        if did <= 0 or did >= 2**32:
+            skipped.append((did, clean[:16] + "...", "depot_id_out_of_uint32"))
+            return
+        if clean == "0" * 64:
+            skipped.append((did, clean[:16] + "...", "all_zero_placeholder_key"))
+            return
         if did < 10:
             skipped.append((did, clean[:16] + "...", "too_small_id"))
             return

@@ -36,6 +36,13 @@ class DepotKeySyncTests(unittest.TestCase):
         self.assertEqual(len(f1), 0)
         self.assertEqual(len(s1), 3)
 
+    def test_rejects_uint32_overflow_ids(self):
+        big_id = 4294967296  # 2^32
+        text = f'addappid({big_id}, 1, "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")\n'
+        found, skipped = extract_keys_from_text(text, "overflow")
+        self.assertEqual(len(found), 0)
+        self.assertTrue(any(r == "depot_id_out_of_uint32" for _, _, r in skipped))
+
     def test_appid_not_in_setmanifestid_guard(self):
         # Topic about AppID 4115450 where someone pasted key on AppID line, no setManifestid
         text = 'addappid(4115450, 1, "78d5a284965b2206de191dc4ca99d43c9caf5b5e78b47cf0c366fbbb884190d8")'
