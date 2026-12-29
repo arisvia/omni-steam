@@ -66,10 +66,15 @@ def validate_hex_key(key_hex: str) -> Optional[bytes]:
 def pack_keys_to_bin(keys_dict: Dict[int, str], output_path: str) -> int:
     import struct
     valid_entries: List[Tuple[int, bytes]] = []
+    dropped = 0
     for depot_id, key_hex in keys_dict.items():
         raw_key = validate_hex_key(str(key_hex))
         if raw_key and 0 < int(depot_id) < 2**32:
             valid_entries.append((int(depot_id), raw_key))
+        else:
+            dropped += 1
+    if dropped > 0:
+        print(f"[OMKY] Warning: {dropped} invalid-format entries were skipped during packing (never blocks valid keys).")
     valid_entries.sort(key=lambda x: x[0])
     with open(output_path, "wb") as f:
         f.write(struct.pack("<4sII", OMKY_MAGIC, OMKY_VERSION, len(valid_entries)))

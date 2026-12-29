@@ -105,7 +105,7 @@ jobs:
             --sources "$SOURCES" \
             --maniluahub-max-apps "$MH_MAX" \
             --3a-max-topics "$TOPICS_3A" \
-            --3a-after "$(date -u -d '14 days ago' +%Y-%m-%d)"
+            --3a-after "$(date -u -d '45 days ago' +%Y-%m-%d)"
 
           if [ -f .cache/depot_harvest/manifesthub3_state.json ]; then
             cp .cache/depot_harvest/manifesthub3_state.json depot_harvest_state.json
