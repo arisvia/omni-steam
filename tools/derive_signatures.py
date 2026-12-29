@@ -1996,6 +1996,118 @@ def ui_fill_call_targets(img: Image, caller_rva: int, md_x86, md_arm) -> set[int
     return out
 
 
+# --------------------------------------------------------------------------
+# Tier 7: CAppInfoCache::GetOrAddAppData (dual string anchor + ABI shape)
+#
+# The qualified VProf literal 'CAppInfoCache::GetOrAddAppData' exists only in
+# the MSVC build, so the plain string tier resolves this target on Windows
+# alone and Linux/macOS have no entry at all. The bare 'GetOrAddAppData'
+# spelling IS present on those clients, but a bare name is a weak anchor: the
+# old vtable-slot-0 alias (CUserAppInfo::GetAppDataFromAppInfo) was a different,
+# string-keyed function, and publishing a wrong RVA here crashes the client.
+#
+# So this tier refuses to publish from one string. It requires two independent
+# literals to land in the SAME function:
+#   A. the bare VProf budget name 'GetOrAddAppData';
+#   B. the assert text 'unAppID != k_uAppIdInvalid', which a different function
+#      in the same translation unit also references - the intersection is what
+#      makes the anchor specific.
+# and then verifies the ABI the hook assumes: HOOK_FUNC(GetOrAddAppDataHook,
+# CAppData*, void* pCache, AppId_t appId, bool bCreate) - arg3 must be consumed
+# at BYTE width. An int or pointer arg3 would mean this is not the function the
+# hook was written against, so the tier vetoes rather than guess.
+# --------------------------------------------------------------------------
+
+APP_DATA_NAME_PROBE = "GetOrAddAppData"
+APP_DATA_ASSERT_PROBE = "unAppID != k_uAppIdInvalid"
+
+
+def _arg3_is_bool(img: Image, rva: int, md_x86, md_arm) -> tuple[bool, str]:
+    """Whether arg3 is consumed at byte width, as `bool bCreate` requires.
+
+    x86_64: arg3 arrives in rdx, is narrowed to a 32-bit register, and later
+    tested one byte at a time (`test r12b, r12b`).
+    arm64: arg3 arrives in x2 and is tested bit 0 (`tbz/tbnz w21, #0`).
+    """
+    if img.cpu_type == CPU_ARM64:
+        if md_arm is None:
+            return False, "capstone not installed"
+        seq = arm64_function_instructions(img, rva, md_arm)
+        holder = None
+        for ins in seq[:16]:
+            ops = [o.strip() for o in ins.op_str.split(",")]
+            if ins.mnemonic == "mov" and len(ops) == 2 and ops[0] in ("x19", "x20", "x21", "x22", "x23") and ops[1] == "x2":
+                holder = ops[0]
+                break
+        if holder is None:
+            return False, "arg3 never copied to a callee-saved register"
+        w = "w" + holder[1:]
+        for ins in seq:
+            if ins.mnemonic in ("tbz", "tbnz") and ins.op_str.startswith(f"{w}, #0"):
+                return True, f"{ins.mnemonic} {ins.op_str}"
+        return False, f"no bit-0 test on {w}"
+    if md_x86 is None:
+        return False, "capstone not installed"
+    seq = function_instructions(img, rva, md_x86)
+    holder = None
+    for ins in seq[:16]:
+        ops = [o.strip() for o in ins.op_str.split(",")]
+        if ins.mnemonic == "mov" and len(ops) == 2 and ops[1] in ("edx", "rdx") and ops[0].endswith("d"):
+            holder = ops[0]
+            break
+    if holder is None:
+        return False, "arg3 never copied to a 32-bit register"
+    low8 = holder[:-1] + "b"
+    for ins in seq:
+        ops = [o.strip() for o in ins.op_str.split(",")]
+        if ins.mnemonic == "test" and ops and ops[0] == low8 and len(ops) == 2 and ops[1] == low8:
+            return True, f"test {low8}, {low8}"
+    return False, f"no byte-width test on {low8}"
+
+
+def derive_app_data(img: Image, resolved: dict) -> tuple[dict[str, dict], list[dict]]:
+    """GetOrAddAppData dual string anchor + bool-arg3 ABI proof.
+
+    Skipped when the plain string tier already resolved the target (Windows,
+    where the qualified literal exists and is already cross-checked).
+    """
+    if "GetOrAddAppData" in resolved:
+        return {}, [{"target": "GetOrAddAppData", "status": "skipped",
+                     "reason": "already resolved by the string tier"}]
+    text_va, text = img.text()
+    if img.cpu_type == CPU_ARM64:
+        xref_index = build_xref_index_arm64(text_va, text)
+    else:
+        xref_index = build_xref_index(text_va, text)
+
+    def functions_for(probe: str) -> set[int]:
+        out: set[int] = set()
+        for sva in find_string_vas(img, probe):
+            for x in xref_index.get(sva, []):
+                fn = img.containing_function(x)
+                if fn is not None:
+                    out.add(fn - img.base)
+        return out
+
+    by_name = functions_for(APP_DATA_NAME_PROBE)
+    by_assert = functions_for(APP_DATA_ASSERT_PROBE)
+    both = by_name & by_assert
+    details = [{"target": "GetOrAddAppData", "mechanism": "dual-string-anchor+bool-arg3",
+                "name_probe": sorted(hex(r) for r in by_name),
+                "assert_probe": sorted(hex(r) for r in by_assert),
+                "intersection": sorted(hex(r) for r in both)}]
+    if len(both) != 1:
+        return {}, details
+    rva = next(iter(both))
+    md_x86 = _capstone() if img.cpu_type != CPU_ARM64 else None
+    md_arm = _arm64_capstone() if img.cpu_type == CPU_ARM64 else None
+    ok, why = _arg3_is_bool(img, rva, md_x86, md_arm)
+    details.append({"target": "GetOrAddAppData", "abi": "bool arg3", "proven": ok, "evidence": why})
+    if not ok:
+        return {}, details
+    return {"GetOrAddAppData": {"rva": f"0x{rva:x}", "source": "derived:dual-string-anchor"}}, details
+
+
 def derive_ui_overview(img: Image, resolved: dict) -> tuple[dict[str, dict], list[dict]]:
     """FillInAppOverview dual chain; `resolved` carries the string-tier hits."""
     anchor = resolved.get(UI_CALLER_ANCHOR)
@@ -2222,6 +2334,12 @@ def main() -> int:
     details.extend(trio_details)
     if trio_resolved:
         print(f"[derive] license-trio tier: {', '.join(sorted(trio_resolved))}")
+    app_data_resolved, app_data_details = derive_app_data(img, resolved)
+    for name, meta in app_data_resolved.items():
+        resolved.setdefault(name, meta)
+    details.extend(app_data_details)
+    if app_data_resolved:
+        print(f"[derive] app-data tier: {', '.join(sorted(app_data_resolved))}")
     ui_resolved, ui_details = derive_ui_overview(img, resolved)
     details.extend(ui_details)
     if (resolved.get("FillInAppOverview", {}).get("source") == "derived:string-xref"
@@ -2264,6 +2382,9 @@ def main() -> int:
         arm_trio, arm_trio_details = derive_license_trio(arm_img, anchors=arm_string)
         details.extend(arm_trio_details)
         merge_arm64_mechanism(arm_resolved, arm_trio, details)
+        arm_app_data, arm_app_data_details = derive_app_data(arm_img, arm_resolved)
+        details.extend(arm_app_data_details)
+        merge_arm64_mechanism(arm_resolved, arm_app_data, details)
         arm_ui, arm_ui_details = derive_ui_overview(arm_img, arm_resolved)
         details.extend(arm_ui_details)
         if "FillInAppOverview" in arm_resolved and "FillInAppOverview" not in arm_ui:

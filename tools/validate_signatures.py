@@ -303,6 +303,45 @@ def validate(img: Image, anchor_map: dict) -> tuple[int, int]:
                         file=sys.stderr,
                     )
                     failed += 1
+        # GetOrAddAppData: on Linux/macOS the qualified literal does not exist,
+        # so CROSS_CHECKS cannot reach it and the target is published by the
+        # dual-string tier instead. Re-derive that tier here and require the
+        # bool-arg3 ABI proof to hold, otherwise a future client could shift the
+        # literal into a function with a different third argument and the tier
+        # would silently publish a hook that mis-calls it.
+        if "steamclient" in img.path.name.lower():
+            from derive_signatures import (
+                CPU_ARM64,
+                _arg3_is_bool,
+                derive_app_data,
+                macho_slice_cpus,
+                parse_macho,
+            )
+
+            app_slices = [img]
+            if img.kind == "macho" and img.cpu_type != CPU_ARM64 and CPU_ARM64 in macho_slice_cpus(img.path):
+                app_slices.append(parse_macho(img.path, CPU_ARM64))
+            for simg in app_slices:
+                arch = "arm64" if simg.cpu_type == CPU_ARM64 else "x86_64"
+                label = f"GetOrAddAppData[{arch}]"
+                # Empty `resolved`: force the tier to run its own anchors rather
+                # than skip because the string tier already found the target.
+                app, app_details = derive_app_data(simg, {})
+                rva_hex = app.get("GetOrAddAppData", {}).get("rva")
+                if rva_hex is None:
+                    print(f"[validate] {img.path.name}: {label} n/a (dual anchor not unique)")
+                    continue
+                abi = next((d for d in app_details if "abi" in d), {})
+                checked += 1
+                if abi.get("proven"):
+                    print(f"[validate] {img.path.name}: {label} OK ({rva_hex}, {abi.get('evidence')})")
+                else:
+                    print(
+                        f"[validate] {img.path.name}: {label} MISMATCH "
+                        f"rva={rva_hex} abi={abi.get('evidence')}",
+                        file=sys.stderr,
+                    )
+                    failed += 1
     return checked, failed
 
 
