@@ -1851,7 +1851,64 @@ _ARM64_WRITES = ("mov", "movz", "movk", "movn", "mvn", "neg", "ldr", "ldur", "ld
                  "csinc", "csinv", "cneg", "cinc", "lsl", "lsr", "asr", "ror", "mul", "udiv", "sdiv")
 
 
+def _block_start(seq: list, n: int, terminators: tuple[str, ...]) -> int:
+    """Index of the first instruction of the basic block containing seq[n].
+
+    The argument setup for a call lives in the call's own block, so scanning
+    further back crosses into a predecessor and picks up unrelated writes.
+    """
+    for k in range(n - 1, -1, -1):
+        if seq[k].mnemonic in terminators:
+            return k + 1
+    return 0
+
+
+def _last_write(seq: list, lo: int, hi: int, regs: tuple[str, ...]):
+    """Most recent instruction in [lo, hi) whose destination is one of `regs`."""
+    for p in reversed(seq[lo:hi]):
+        ops = [o.strip() for o in p.op_str.split(",")]
+        if ops and ops[0] in regs:
+            return p
+    return None
+
+
+def _copy_origin(seq: list, lo: int, hi: int, reg: str) -> str:
+    """Follow plain register-to-register copies back to the value's origin.
+
+    arm64 keeps the freshly allocated element in x0, copies it to a callee-saved
+    register, and only then moves it into x1 - so arg2's source is one copy
+    removed from the register the vector store used.
+    """
+    cur = reg
+    seen = {reg}
+    for p in reversed(seq[lo:hi]):
+        ops = [o.strip() for o in p.op_str.split(",")]
+        if p.mnemonic != "mov" or len(ops) != 2 or ops[0] != cur:
+            continue
+        src = ops[1]
+        if not (src.startswith("x") or src.startswith("w")) or not src[1:].isdigit():
+            break
+        cur = "x" + src[1:]
+        if cur in seen:
+            break
+        seen.add(cur)
+    return cur
+
+
 def ui_fill_call_targets(img: Image, caller_rva: int, md_x86, md_arm) -> set[int]:
+    """Call targets in the caller that plausibly implement FillInAppOverview.
+
+    Three conditions, all evaluated inside the call's own basic block:
+      1. a CUtlVector element store `[base + index*8 + 8]` just happened, and
+         its source register reached arg2;
+      2. arg3 is written in the same block.
+    (2) is what separates the real target from the neighbouring two-argument
+    call: the client now emits a conditional second call right after the real
+    one, sharing the same vector store and the same arg2, so (1) alone matches
+    both and the tier vetoed on a non-unique hit. FillInAppOverview is hooked
+    as (this, overview, app) - three arguments - and the real target's
+    prologue reads arg3 while the neighbour's never touches it.
+    """
     out: set[int] = set()
     if img.cpu_type == CPU_ARM64:
         if md_arm is None:
@@ -1860,18 +1917,37 @@ def ui_fill_call_targets(img: Image, caller_rva: int, md_x86, md_arm) -> set[int
         for n, ins in enumerate(seq):
             if ins.mnemonic != "bl" or not ins.op_str.startswith("#0x"):
                 continue
-            win = seq[max(0, n - 8) : n]
-            x1_written = any(
-                p.mnemonic in _ARM64_WRITES and p.op_str.split(",")[0].strip() in ("x1", "w1") for p in win
-            )
-            stored = any(
-                p.mnemonic == "str" and p.op_str.startswith("x1, [") and p.op_str.endswith("#8]") for p in win
-            )
-            if stored and not x1_written:
-                try:
-                    out.add(int(ins.op_str[1:], 16) - img.base)
-                except ValueError:
-                    pass
+            lo = _block_start(seq, n, ("b", "cbz", "cbnz", "tbz", "tbnz", "ret"))
+            blk = seq[lo:n]
+            # The element store. On arm64 the value comes back from the
+            # allocating call in x0 and is stored as `str x0, [x8, #8]`, so the
+            # stored register is not x1 - read it off the store instead of
+            # assuming.
+            stored_reg = None
+            for p in blk:
+                if p.mnemonic == "str" and p.op_str.endswith("#8]"):
+                    reg = p.op_str.split(",")[0].strip()
+                    if reg.startswith("x") or reg.startswith("w"):
+                        stored_reg = "x" + reg[1:]
+                        break
+            if stored_reg is None:
+                continue
+            # arg2 must come from that value, possibly through register copies.
+            arg2 = _last_write(seq, lo, n, ("x1", "w1"))
+            if arg2 is None:
+                continue
+            src = [o.strip() for o in arg2.op_str.split(",")]
+            if len(src) != 2:
+                continue
+            if _copy_origin(seq, lo, n, src[1]) != stored_reg:
+                continue
+            # arg3 written in this block: the discriminator.
+            if _last_write(seq, lo, n, ("x2", "w2")) is None:
+                continue
+            try:
+                out.add(int(ins.op_str[1:], 16) - img.base)
+            except ValueError:
+                pass
     else:
         if md_x86 is None:
             return out
@@ -1881,11 +1957,15 @@ def ui_fill_call_targets(img: Image, caller_rva: int, md_x86, md_arm) -> set[int
         for n, ins in enumerate(seq):
             if ins.mnemonic != "call" or not ins.op_str.startswith("0x"):
                 continue
-            win = seq[max(0, n - 10) : n]
+            lo = _block_start(
+                seq, n, ("jmp", "je", "jne", "jz", "jnz", "ja", "jb", "jg", "jl", "jge", "jle", "jae", "jbe",
+                         "js", "jns", "ret")
+            )
+            blk = seq[lo:n]
             # The freshly appended overview message: the register written
             # into the CUtlVector element slot [base + index*8 + 8].
             fresh = None
-            for p in win:
+            for p in blk:
                 if p.mnemonic == "mov" and "*8 + 8], " in p.op_str:
                     dst, _sep, src = p.op_str.partition(", ")
                     if "[" in dst:
@@ -1893,26 +1973,26 @@ def ui_fill_call_targets(img: Image, caller_rva: int, md_x86, md_arm) -> set[int
             if fresh is None:
                 continue
             # arg2 (rsi on SysV-shaped builds, rdx on newer MSVC) must be
-            # loaded from exactly that register; check each candidate
-            # register's LAST write separately, because an unrelated write
-            # to the other arg register must not shadow the match.
+            # loaded from exactly that register.
             matched = False
             for cand in (("rsi", "esi"), ("rdx", "edx")):
-                src = None
-                for p in reversed(win):
-                    ops = [o.strip() for o in p.op_str.split(",")]
-                    if ops and ops[0] in cand:
-                        if p.mnemonic == "mov" and len(ops) == 2:
-                            src = ops[1]
-                        break
-                if src == fresh:
+                w = _last_write(seq, lo, n, cand)
+                if w is None:
+                    continue
+                ops = [o.strip() for o in w.op_str.split(",")]
+                if w.mnemonic == "mov" and len(ops) == 2 and ops[1] == fresh:
                     matched = True
                     break
-            if matched:
-                try:
-                    out.add(int(ins.op_str, 16) - img.base)
-                except ValueError:
-                    pass
+            if not matched:
+                continue
+            # arg3 written in this block: the discriminator. The neighbouring
+            # conditional call passes only (this, overview), so it has no arg3.
+            if _last_write(seq, lo, n, ("rdx", "edx", "rcx", "ecx")) is None:
+                continue
+            try:
+                out.add(int(ins.op_str, 16) - img.base)
+            except ValueError:
+                pass
     return out
 
 
