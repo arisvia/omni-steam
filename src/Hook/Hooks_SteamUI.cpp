@@ -17,10 +17,8 @@ HOOK_FUNC(FillInAppOverview, void*, void* pThis, void* pAppOverview, CSteamApp* 
     if (pApp) {
         uint32_t appId = pApp->nAppID;
         if (appId > 0 && LuaConfig::Has(appId)) {
-            // SteamUI builds the library snapshot from these CSteamApp fields;
-            // ShouldShowAppInLibrary() gates on OwnsLicense. The controller
-            // derives them from licenses the server never issued for injected
-            // ids, so force the owned+released view here (upstream parity).
+            // ShouldShowAppInLibrary() gates on OwnsLicense, derived from licenses the
+            // server never issued for injected ids: force the owned+released view.
             pApp->PurchasedTime = kSteamSyntheticPurchasedTime;
             pApp->ReleaseState = EAppReleaseState::Released;
             pApp->OwnershipFlags = k_EAppOwnershipFlags_OwnsLicense | k_EAppOwnershipFlags_LicensePermanent;

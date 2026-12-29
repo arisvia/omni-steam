@@ -10,12 +10,11 @@ struct LaunchResult {
     std::string message;
 };
 
-// Launches Steam with the platform injection mechanism active:
-// Windows relies on the xinput1_4 proxy already deployed in the Steam root;
-// Linux prepends LD_PRELOAD=<steam>/ubuntu12_64/libomnisteam.so;
+// Launch Steam with platform injection active: Windows uses the deployed
+// xinput1_4 proxy; Linux prepends LD_PRELOAD=<steam>/ubuntu12_64/libomnisteam.so;
 // macOS prepends DYLD_INSERT_LIBRARIES=<steam>/libomnisteam.dylib and execs
-// Steam.app's steam_osx binary directly (open -a does not forward env vars).
-// Refuses to launch a second instance while Steam is running.
+// steam_osx directly (open -a does not forward env vars). Refuses a second
+// instance while Steam is running.
 class SteamLauncher {
 public:
     static LaunchResult Launch();

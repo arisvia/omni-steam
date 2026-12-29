@@ -18,8 +18,7 @@
 
 #include "OmniPlatform/OmniPlatform.h"
 
-// Hooks_Manifest has no public header (Install is a cache-directory sweep,
-// Uninstall is an intentional no-op); keep its declaration local.
+// Hooks_Manifest has no public header (Install sweeps depotcache, Uninstall is a no-op).
 namespace Hooks_Manifest {
 void Install();
 void Uninstall();

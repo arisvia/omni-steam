@@ -11,12 +11,10 @@
 
 namespace Manager {
 
-// Verifies an HTTP-downloaded payload against an optional "<url>.sha256"
-// sidecar published next to it.
-//
-// Semantics: missing or malformed sidecar -> allow (protection targets
-// corruption / stale mirrors, not active adversaries who control both files).
-// A published digest that mismatches the payload -> reject.
+// Verify an HTTP-downloaded payload against an optional "<url>.sha256" sidecar.
+// Missing/malformed sidecar -> allow (protects against corruption / stale
+// mirrors, not adversaries controlling both files); published digest mismatch
+// -> reject.
 inline bool VerifyDownloadChecksumIfPublished(const std::string& url, const std::string& payload,
                                               std::string* rejectionReason = nullptr) {
     if (rejectionReason)

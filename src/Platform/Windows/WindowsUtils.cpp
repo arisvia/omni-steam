@@ -24,21 +24,18 @@ namespace OmniPlatform {
 static std::atomic<bool> g_httpAllowInsecureTls{false};
 static std::atomic<bool> g_watchRunning{false};
 
-// One watch generation. The thread is detached, so it cannot be joined; the
-// cancel flag lets it exit on its own and `closed` lets StopWatch wait until
-// the notification handles are really released instead of guessing with a
-// fixed sleep.
+// One watch generation: the detached thread cannot be joined; `cancel` lets it
+// exit on its own, `closed` lets StopWatch wait for real handle release instead
+// of guessing with a fixed sleep.
 struct WatchState {
     std::atomic<bool> cancel{false};
     std::atomic<bool> closed{false};
 };
 static std::shared_ptr<WatchState> g_watchState;
 
-// How long StopWatch waits for a cancelled watcher to publish `closed`.
-// Derivation, identical on all three backends: the watcher wakes after at most
-// one wait-period, re-checks cancel, breaks, then closes its handles - so the
-// worst case is one period plus the close. Twice the period covers that with
-// margin, and 500ms is slack for a scheduler stall or a slow close.
+// StopWatch wait budget, same derivation on all three backends: worst case is
+// one wait-period (wake, re-check cancel, break) plus the handle close. Twice
+// the period covers that; 500ms is slack for a scheduler stall or slow close.
 constexpr auto kStopWaitBudget = std::chrono::milliseconds(2 * 200 + 500);
 
 void Http::SetAllowInsecureTls(bool allowed) {
@@ -50,15 +47,15 @@ bool Http::IsInsecureTlsAllowed() {
 }
 
 namespace {
-// Shared request hardening. Mirrors the allow-list the libcurl backend installs on
-// Posix (CURLOPT_PROTOCOLS / CURLOPT_REDIR_PROTOCOLS), so a poisoned or hand-edited
-// config can never make the core ask WinHTTP to fetch a non-HTTP scheme.
+// Mirrors the libcurl allow-list on Posix (CURLOPT_PROTOCOLS /
+// CURLOPT_REDIR_PROTOCOLS): a poisoned config must not make WinHTTP fetch a
+// non-HTTP scheme.
 bool IsSupportedHttpScheme(INTERNET_SCHEME scheme) {
     return scheme == INTERNET_SCHEME_HTTP || scheme == INTERNET_SCHEME_HTTPS;
 }
 
-// The opt-in chain-validation bypass has to apply to POST as well as GET, otherwise
-// self-signed WebAPI endpoints work for manifest lookups and fail on submissions.
+// The opt-in chain-validation bypass must apply to POST too, or self-signed
+// WebAPI endpoints work for manifest lookups and fail on submissions.
 void ApplyTlsVerification(HINTERNET hRequest, INTERNET_SCHEME scheme) {
     if (scheme != INTERNET_SCHEME_HTTPS || !Http::IsInsecureTlsAllowed()) {
         return;
@@ -73,11 +70,10 @@ bool DirectoryWatch::StartWatch(const std::vector<std::string>& directories, con
     if (directories.empty() || !onChange || g_watchRunning.load())
         return false;
 
-    // Register the change handles on the CALLER's thread: a watch started and
-    // immediately followed by a file edit must not lose that edit to thread
-    // startup latency, and a failed registration must report false instead of
-    // an optimistic true. Handles stay aligned with the directories that
-    // actually registered, so the wait index maps back to the right root.
+    // Register on the CALLER's thread: a watch immediately followed by an edit
+    // must not lose it to thread startup latency, and failed registration must
+    // return false. Handles stay aligned with the directories that actually
+    // registered, so the wait index maps back to the right root.
     std::vector<HANDLE> changeHandles;
     std::vector<std::string> watchedDirs;
     for (const auto& dir : directories) {
@@ -95,12 +91,11 @@ bool DirectoryWatch::StartWatch(const std::vector<std::string>& directories, con
         return false;
     }
 
-    // Two flags, not one: g_watchRunning keeps the "a watch is armed" contract
-    // that StartWatch checks, while `cancel` belongs to this generation alone.
-    // The thread is detached and blocked in WaitForMultipleObjects for up to
-    // 200ms, so it must not read the shared flag - after StopWatch clears it a
-    // new StartWatch sets it true again, and a thread waking in between would
-    // run forever alongside the new watcher, firing onChange twice per edit.
+    // Two flags: g_watchRunning is the shared "armed" contract StartWatch
+    // checks; `cancel` is per-generation. The detached thread blocks up to
+    // 200ms in WaitForMultipleObjects and must not read the shared flag - a new
+    // StartWatch could set it true again, leaving the old thread running
+    // forever alongside the new watcher, double-firing onChange.
     auto state = std::make_shared<WatchState>();
     state->cancel.store(false);
     g_watchState = state;
@@ -109,17 +104,15 @@ bool DirectoryWatch::StartWatch(const std::vector<std::string>& directories, con
         while (!state->cancel.load()) {
             DWORD waitStatus =
                 WaitForMultipleObjects(static_cast<DWORD>(changeHandles.size()), changeHandles.data(), FALSE, 200);
-            // Re-check after the wait: an event already queued when StopWatch
-            // ran wakes the wait and would otherwise be dispatched to a callback
-            // whose captures the caller has already torn down. The old
-            // Sleep(250) masked this by outliving the 200ms wait.
+            // Re-check after the wait: an event queued before StopWatch would
+            // otherwise dispatch to a callback whose captures the caller has
+            // already torn down.
             if (state->cancel.load()) {
                 break;
             }
             if (waitStatus >= WAIT_OBJECT_0 && waitStatus < WAIT_OBJECT_0 + changeHandles.size()) {
                 size_t idx = waitStatus - WAIT_OBJECT_0;
-                // Re-scan recursively: LuaConfig parses subdirectories too, so a
-                // nested script edit must trigger the same hot reload.
+                // Re-scan recursively: LuaConfig parses subdirectories too.
                 try {
                     for (const auto& entry : fs::recursive_directory_iterator(watchedDirs[idx])) {
                         if (entry.is_regular_file()) {
@@ -135,31 +128,28 @@ bool DirectoryWatch::StartWatch(const std::vector<std::string>& directories, con
         for (HANDLE h : changeHandles) {
             FindCloseChangeNotification(h);
         }
-        // Publish the fact that the handles are closed before signalling the
-        // waiter: a caller that removes the watched directory right after
-        // StopWatch must not race an open notification handle (that corrupted
-        // the heap).
+        // Publish `closed` only after the handles are released: a caller
+        // removing the directory right after StopWatch must not race an open
+        // notification handle (that corrupted the heap).
         state->closed.store(true);
-        // ponytail: process teardown leaves the detached watcher to the OS; add a controlled
-        // shutdown hook if explicit DLL hot-unload is ever required.
+        // ponytail: teardown leaves the detached watcher to the OS; add a
+        // controlled shutdown hook if DLL hot-unload is ever required.
     }).detach();
     return true;
 }
 
 void DirectoryWatch::StopWatch() {
     g_watchRunning.store(false);
-    // The detached thread owns the handles, so wait for it to close them rather
-    // than sleeping a fixed 250ms: the wait loop is bounded at 200ms, but the
-    // close happens after it, and a caller re-arming or deleting the directory
-    // meanwhile used to race an open handle.
+    // The detached thread owns the handles: wait for it to close them instead
+    // of a fixed sleep - re-arming or deleting the directory meanwhile used to
+    // race an open handle.
     std::shared_ptr<WatchState> state = g_watchState;
     if (!state) {
         return;
     }
     state->cancel.store(true);
-    // Deadline, not a spin count: Sleep(1) rounds up to the system timer
-    // resolution (~15.6ms by default), so "2000 iterations of 1ms" actually
-    // waited ~31s on a hung watcher rather than the 2s the comment claimed.
+    // Deadline, not a spin count: Sleep(1) rounds up to the timer resolution
+    // (~15.6ms), so "2000 x 1ms" actually waited ~31s on a hung watcher.
     // Budget: the 200ms wait timeout plus the handle-close loop, doubled.
     const auto deadline = std::chrono::steady_clock::now() + kStopWaitBudget;
     while (!state->closed.load() && std::chrono::steady_clock::now() < deadline) {
@@ -235,7 +225,6 @@ bool OpenWinHttpRequest(const std::string& url, const wchar_t* method, int timeo
         WinHttpSetTimeouts(handles.session, timeoutMs, timeoutMs, timeoutMs, timeoutMs);
     }
 
-    // Enable TLS 1.2 and TLS 1.3
     DWORD secureProtocols = WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2 | WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_3;
     WinHttpSetOption(handles.session, WINHTTP_OPTION_SECURE_PROTOCOLS, &secureProtocols, sizeof(secureProtocols));
 

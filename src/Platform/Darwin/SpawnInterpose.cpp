@@ -1,23 +1,18 @@
 // macOS spawn interposition: re-inject the core into Steam's child processes.
+// Launch chain (measured on Apple Silicon CI): steam_osx -> exec steam_osx
+// (same pid, DYLD_INSERT_LIBRARIES survives) -> spawn FINAL host (new pid,
+// sanitized env, DYLD dropped). Replacing the host binary is undone by Steam's
+// integrity repair, so interpose spawn/exec in the intermediate process (where
+// the dylib IS loaded) and re-add our absolute dylib path to every Steam-host
+// child's env; main.cpp's host guard keeps other children inert. The updater's
+// last hop may go /bin/sh -> open -> LaunchServices (launchd builds a fresh
+// env); CI covers that with launchctl setenv.
 //
-// Steam's macOS launch chain (measured on real Apple Silicon CI runners):
-//   Steam.app/steam_osx -> exec Steam.AppBundle/.../steam_osx (same pid,
-//   DYLD_INSERT_LIBRARIES survives) -> spawn FINAL host (new pid, sanitized
-//   environment, DYLD dropped). Replacing the host binary with a wrapper is
-//   undone by Steam's package integrity repair. Instead we interpose the
-//   spawn/exec APIs inside the intermediate process (where the dylib IS
-//   loaded) and re-add our absolute dylib path to every Steam-host child's
-//   environment. The host guard in main.cpp keeps non-Steam children inert.
-//   The updater's last hop may go through /bin/sh -> open -> LaunchServices
-//   (launchd builds a fresh env); CI covers that with launchctl setenv.
-//
-// Real-function resolution: bind DIRECTLY to the libsystem_kernel syscall
-// stubs __posix_spawn / __execve. dlsym is unusable here - RTLD_NEXT cannot
-// see libSystem from an inserted dylib, and handle/RTLD_DEFAULT lookups can
-// return our own interposer, causing infinite recursion and stack overflow
-// (run 44089747947: 58k nested execve wrappers, EXC_BAD_ACCESS in the stack
-// guard inside dyld`dlsym <- RealSymbol <- OmniExecve). The __-prefixed
-// stubs are not interposed by us and resolve two-level straight into
+// Bind DIRECTLY to the libsystem_kernel stubs __posix_spawn / __execve:
+// RTLD_NEXT cannot see libSystem from an inserted dylib, and handle/
+// RTLD_DEFAULT lookups can return our own interposer -> infinite recursion
+// (run 44089747947: 58k nested execve wrappers, EXC_BAD_ACCESS in dyld`dlsym).
+// The __-stubs are not interposed by us and resolve two-level into
 // libsystem_kernel.
 //
 // Interposers must not depend on spdlog/config state: they can run before
@@ -55,14 +50,13 @@ bool IsSteamHostPath(const char* path) {
     }
     const char* base = std::strrchr(path, '/');
     base = (base != nullptr) ? base + 1 : path;
-    // Only the Steam host itself. Helpers (Steam Helper, CEF) carry
-    // library-validation hardening and abort on unsigned inserts.
+    // Steam host only: helpers (Steam Helper, CEF) carry library-validation
+    // hardening and abort on unsigned inserts.
     return std::strcmp(base, "steam_osx") == 0 || std::strcmp(base, "steam") == 0 ||
            std::strcmp(base, "steam.exe") == 0;
 }
 
-// First few argv entries for the breadcrumb: reveals what Steam's launch
-// shell actually runs (open/LaunchServices vs direct exec).
+// First argv entries for the breadcrumb: open/LaunchServices vs direct exec.
 std::string ArgsBrief(char* const argv[]) {
     std::string out;
     for (int i = 0; argv != nullptr && argv[i] != nullptr && i < 5; ++i) {
@@ -76,11 +70,9 @@ std::string ArgsBrief(char* const argv[]) {
     return out;
 }
 
-// Per-spawn breadcrumbs fire for EVERY Steam child (hundreds per launch), so
-// they are opt-in: OMNISTEAM_INTERPOSE_DEBUG=1 re-enables them when the
-// injection chain needs re-mapping. The escape-hatch prints in
-// TryDirectOpenSpawn stay unconditional - they only fire when CI explicitly
-// sets OMNISTEAM_FORCE_DIRECT_SPAWN.
+// Breadcrumbs fire for EVERY Steam child (hundreds per launch): opt-in via
+// OMNISTEAM_INTERPOSE_DEBUG=1. TryDirectOpenSpawn's escape-hatch prints stay
+// unconditional - they only fire under OMNISTEAM_FORCE_DIRECT_SPAWN.
 bool InterposeDebug() {
     const char* flag = std::getenv("OMNISTEAM_INTERPOSE_DEBUG");
     return flag != nullptr && std::strcmp(flag, "1") == 0;
@@ -91,9 +83,9 @@ struct InjectedEnv {
     std::vector<char*> env{};
 };
 
-// envp == NULL: the child inherits OUR environ, which already carries
-// DYLD_INSERT_LIBRARIES - pass through untouched. Otherwise copy the
-// caller's environment, replacing any existing insert entry.
+// envp == NULL: the child inherits OUR environ (already carries
+// DYLD_INSERT_LIBRARIES) - pass through. Otherwise copy the caller's env,
+// replacing any existing insert entry.
 InjectedEnv BuildInjectedEnv(char* const envp[], const std::string& dylib) {
     InjectedEnv result;
     if (envp == nullptr) {
@@ -133,14 +125,12 @@ int SpawnInjected(pid_t* pid, const char* path, const posix_spawn_file_actions_t
     return rc;
 }
 
-// CI-only escape hatch (OMNISTEAM_FORCE_DIRECT_SPAWN=1): headless runners
-// have no working LaunchServices session, so the updater's final hop
+// CI-only escape hatch (OMNISTEAM_FORCE_DIRECT_SPAWN=1): headless runners have
+// no LaunchServices session, so the updater's final hop
 //   /bin/sh -c "sleep 1; open -n '<App>' --args ..."
-// never produces a process (runs 44214438393 / 44218326387: zero steam_osx
-// after 'Update complete, launching Steam'). Rewrite that one command into
-//   /bin/sh -c "sleep 1; exec '<App>/Contents/MacOS/steam_osx' ..."
-// exec preserves the environment, so DYLD_INSERT_LIBRARIES survives without
-// launchd. Product default (flag unset): pass through untouched.
+// never starts a process (runs 44214438393 / 44218326387). Rewrite that one
+// command to exec '<App>/Contents/MacOS/steam_osx': exec preserves the env, so
+// DYLD_INSERT_LIBRARIES survives without launchd. Flag unset: pass through.
 int TryDirectOpenSpawn(pid_t* pid, const posix_spawn_file_actions_t* fileActions, const posix_spawnattr_t* attrp,
                        char* const argv[], char* const envp[]) {
     if (argv != nullptr && argv[0] != nullptr &&
@@ -184,12 +174,11 @@ int TryDirectOpenSpawn(pid_t* pid, const posix_spawn_file_actions_t* fileActions
     const std::string dylib = OurDylibPath();
     const std::size_t argsPos = cmd.find("--args", end);
     const std::string rest = (argsPos != std::string::npos) ? cmd.substr(argsPos + 6) : "";
-    // LaunchServices is dead on headless runners (plain AND asuser open
-    // return 0 without starting anything, run 44244532304), so always run
-    // the binary directly. SIP purges DYLD_* from sh's env at load time:
-    // re-export right before launch. Strip quarantine (package
-    // re-extraction re-applies it) and log the exit code - ASP SIGKILLs
-    // are otherwise completely silent.
+    // LaunchServices is dead on headless runners (open returns 0 without
+    // starting anything, run 44244532304): run the binary directly. SIP purges
+    // DYLD_* from sh's env at load time - re-export right before launch. Strip
+    // quarantine (re-extraction re-applies it) and log the exit code: ASP
+    // SIGKILLs are otherwise silent.
     std::string newCmd = "sleep 1; xattr -dr com.apple.quarantine '" + bin + "' 2>/dev/null; ";
     const std::string logPath = "${OMNISTEAM_CACHE_DIR:-/tmp}/omni-spawn-fallback.log";
     newCmd += "xattr -l '" + bin + "' >>" + logPath + " 2>&1; ";

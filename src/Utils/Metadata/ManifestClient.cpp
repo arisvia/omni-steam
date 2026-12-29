@@ -58,8 +58,7 @@ void LoadDiskCacheLocked() {
     if (magic != kMagic || version != kVersion)
         return;
 
-    // Header count is advisory - appended entries beyond it must stay
-    // visible, so drain the record stream until EOF.
+    // Header count is advisory: appended entries beyond it must stay visible, drain to EOF.
     while (in.good() && g_positiveCache.size() < kMaxCacheEntries) {
         uint64_t gid = 0, code = 0;
         in.read(reinterpret_cast<char*>(&gid), sizeof(gid));
@@ -78,8 +77,7 @@ void AppendDiskCache(uint64_t gid, uint64_t code) {
         std::string path = GetDiskCachePath();
         fs::create_directories(fs::path(path).parent_path());
 
-        // Serialize probe + rewrite + append under g_cacheMutex so concurrent
-        // callers can never interleave header rewrites with raw 16-byte appends.
+        // Lock spans probe + rewrite + append: no interleaving header rewrites with 16-byte appends.
         std::lock_guard<std::mutex> lock(g_cacheMutex);
         bool rewrite = false;
         std::ifstream probe(path, std::ios::binary | std::ios::ate);
@@ -135,8 +133,7 @@ struct UpstreamResult {
     uint64_t code = 0;
 };
 
-// Built-in manifest providers, canonical order. A configured preset token
-// picks the primary; the rest stay as ordered fallbacks.
+// Built-in providers in canonical order; preset token picks the primary, rest are fallbacks.
 const char* const kManifestProviderChain[] = {OmniEndpoints::Manifest::kOpenSteamToolUrl,
                                               OmniEndpoints::Manifest::kSteamRunUrl,
                                               OmniEndpoints::Manifest::kWuDrmUrl};
@@ -181,16 +178,14 @@ UpstreamResult QueryProviderBase(const std::string& base, const std::string& gid
 
 } // namespace
 
-// Defined here rather than in the anonymous namespace above so the preset table can be
-// unit-tested without performing a request (see tests/test_ipc_metadata.cpp).
+// Outside the anonymous namespace so the preset table is unit-testable (tests/test_ipc_metadata.cpp).
 std::string ResolveUpstreamBase(const std::string& upstreamEndpoint) {
     std::string configured = upstreamEndpoint;
     if (configured.empty()) {
         configured = Config::GetManifestApiUrl();
     }
 
-    // Preset tokens resolve to a provider base URL; an empty value falls back to the
-    // primary provider. Anything else is already a full base URL (self-hosted mirror).
+    // Preset tokens -> provider base; empty -> primary; anything else is a self-hosted base URL.
     if (configured.empty() || configured == OmniEndpoints::Manifest::kDefaultUpstream ||
         configured == OmniEndpoints::Manifest::kLegacyUpstream) {
         return OmniEndpoints::Manifest::kOpenSteamToolUrl;
@@ -211,10 +206,8 @@ ManifestDownloadResult RequestManifest(uint32_t depotId, uint64_t manifestId, co
 
     const std::string primary = ResolveUpstreamBase(upstreamEndpoint);
 
-    // Ordered candidate bases: sticky last-good first, then the configured
-    // primary, then the remaining built-in providers. A self-hosted base URL
-    // (anything not in the built-in chain) is authoritative and never gets
-    // implicit fallbacks - its operator controls mirroring.
+    // Sticky last-good, then configured primary, then remaining built-ins. Self-hosted
+    // bases are authoritative: no implicit fallbacks (the operator controls mirroring).
     std::vector<std::string> candidates;
     {
         std::lock_guard<std::mutex> lock(g_failoverMutex);
@@ -258,7 +251,6 @@ ManifestDownloadResult RequestManifest(uint32_t depotId, uint64_t manifestId, co
 }
 
 std::string QueryManifestIdByDepot(uint32_t depotId) {
-    // 1. Check local Lua config override first
     std::string luaManifest = LuaConfig::GetManifestId(depotId);
     if (!luaManifest.empty()) {
         return luaManifest;
@@ -313,9 +305,8 @@ void InvalidateRequestCode(uint64_t manifestGid) {
     if (g_positiveCache.erase(manifestGid) == 0)
         return; // nothing cached for this GID; leave the file untouched
 
-    // Rewrite rather than append: AppendDiskCache can only add records, so a
-    // stale entry would keep being read back by every future process even
-    // after the in-memory copy is dropped.
+    // Rewrite, not append: appends can't remove records, so a stale entry would be
+    // read back by every future process even after the in-memory drop.
     try {
         std::string path = GetDiskCachePath();
         std::vector<std::pair<uint64_t, uint64_t>> entries(g_positiveCache.begin(), g_positiveCache.end());
@@ -354,8 +345,7 @@ bool FetchManifestRequestCode(uint64_t manifestGid, uint64_t* outCode) {
 
     std::string gidStr = std::to_string(manifestGid);
 
-    // Ordered provider chain with sticky last-good: a provider that answered
-    // last time is tried first, so a dead primary costs nothing on hot paths.
+    // Sticky last-good first: a dead primary costs nothing on hot paths.
     constexpr size_t kChainSize = sizeof(kManifestProviderChain) / sizeof(kManifestProviderChain[0]);
     int start = 0;
     {
@@ -379,8 +369,7 @@ bool FetchManifestRequestCode(uint64_t manifestGid, uint64_t* outCode) {
         return true;
     }
 
-    // ponytail: transient upstream failures are not cached; the next Steam retry
-    // can use a recovered mirror without waiting for a TTL.
+    // Transient failures are not negative-cached: the next retry can use a recovered mirror.
     spdlog::warn("ManifestClient: Failed to resolve manifest request code for GID {} across all upstreams",
                  manifestGid);
     return false;

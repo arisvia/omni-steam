@@ -38,7 +38,6 @@ uint64_t ExtractSteamIdFromTicket(const std::vector<uint8_t>& ticket) {
 
 namespace {
 
-// Splits a VDF line into up to two quoted/unquoted tokens.
 bool VdfKeyValue(const std::string& line, std::string* key, std::string* value) {
     std::vector<std::string> tokens;
     size_t i = 0;
@@ -131,8 +130,7 @@ std::vector<std::pair<uint32_t, std::string>> ParseAppTicketHexEntries(const std
 
         const size_t openBrace = line.find('{');
         if (openBrace != std::string::npos) {
-            // VDF writes the block key either on the brace line or alone on
-            // the previous line; accept both.
+            // VDF block key: on the brace line or alone on the previous line; accept both.
             std::string key, value;
             bool inlineKey = false;
             if (VdfKeyValue(line.substr(0, openBrace) + " \"x\"", &key, &value)) {
@@ -202,13 +200,10 @@ uint64_t GetActiveSteamId64() {
     return ParseMostRecentSteamId64(content);
 }
 
-// Ordered forge-base candidates. A forged ticket inherits its base's Valve
-// signature AND its SteamID, and Denuvo cross-checks the latter against
-// GetSteamID - so any base not issued to the logged-in account (family-shared
-// games carry the lender's SteamID) would guarantee Error 54.
-// Order: the legacy CEG constant first, then the user's own cached tickets in
-// userdata localconfig.vdf, which newer clients populate even where the
-// legacy appid-7 ticket no longer exists.
+// A forged ticket inherits its base's Valve signature AND SteamID; Denuvo
+// cross-checks SteamID against GetSteamID, so a base not issued to the logged-in
+// account (family-shared games carry the lender's) guarantees Error 54.
+// Order: legacy CEG appid-7 first, then userdata localconfig.vdf tickets.
 std::vector<uint8_t> PickForgeBase(uint32_t* outBaseAppId) {
     if (outBaseAppId)
         *outBaseAppId = 0;
@@ -308,7 +303,6 @@ std::vector<uint8_t> ForgeLocalAppOwnershipTicket(uint32_t appId) {
 bool GetAppOwnershipTicket(uint32_t appId, AppOwnershipTicket& outTicket) {
     outTicket = {};
 
-    // 1. Try imported credential store ticket first
     std::string ticketHex = OmniPlatform::CredentialStore::ReadTicket(appId, "AppTicket");
     if (!ticketHex.empty()) {
         outTicket.data = OmniPlatform::Encoding::HexToBytes(ticketHex);
@@ -322,7 +316,6 @@ bool GetAppOwnershipTicket(uint32_t appId, AppOwnershipTicket& outTicket) {
         }
     }
 
-    // 2. Fall back to local CEG AppID 7 forgery
     outTicket.data = ForgeLocalAppOwnershipTicket(appId);
     if (outTicket.data.empty()) {
         return false;

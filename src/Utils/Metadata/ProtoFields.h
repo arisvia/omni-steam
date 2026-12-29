@@ -5,11 +5,9 @@
 #include <set>
 #include <vector>
 
-// Minimal hand-rolled protobuf field manipulation for Steam CM messages.
-//
-// Scalar-field override semantics: protobuf parsers take the LAST occurrence
-// of a non-repeated scalar field, so appending tag+value to an existing
-// message overrides that field while preserving everything else byte-for-byte.
+// Minimal protobuf field manipulation for Steam CM messages. Override semantics:
+// parsers take the LAST non-repeated scalar occurrence, so appending tag+value
+// overrides that field while preserving everything else byte-for-byte.
 namespace ProtoFields {
 
 constexpr uint32_t WireVarint = 0;
@@ -27,10 +25,8 @@ inline bool ReadVarint(const uint8_t*& ptr, const uint8_t* end, uint64_t& out) {
             return true;
         shift += 7;
     }
-    // A varint is only complete when a byte with the continuation bit clear
-    // was consumed. Running out of bytes mid-value (or exceeding 10 bytes)
-    // is malformed input, not a zero value - the old `ptr == end` fallback
-    // accepted truncated varints from the network.
+    // Truncated varints (no continuation-bit-clear byte, or >10 bytes) are malformed
+    // input, not a zero value; the old ptr == end fallback accepted them.
     return false;
 }
 
@@ -52,7 +48,6 @@ inline bool ReadTag(const uint8_t*& ptr, const uint8_t* end, uint32_t& fieldNumb
     return fieldNumber != 0;
 }
 
-// Skips over a field payload of the given wire type.
 inline bool SkipPayload(const uint8_t*& ptr, const uint8_t* end, uint32_t wireType) {
     switch (wireType) {
         case WireVarint: {
@@ -83,8 +78,7 @@ inline bool SkipPayload(const uint8_t*& ptr, const uint8_t* end, uint32_t wireTy
     }
 }
 
-// Finds a scalar field and returns its payload value.
-// For WireVarint: the decoded varint. For WireFixed64/WireFixed32: raw LE value.
+// WireVarint: decoded varint; WireFixed64/WireFixed32: raw LE value.
 inline std::optional<uint64_t> GetScalarField(const uint8_t* body, uint32_t cbBody, uint32_t wantField,
                                               uint32_t* outWireType = nullptr) {
     const uint8_t* ptr = body;
@@ -144,8 +138,7 @@ inline bool HasField(const uint8_t* body, uint32_t cbBody, uint32_t wantField) {
         if (!ReadTag(ptr, end, field, wire))
             return false;
         if (field == wantField) {
-            // Presence requires an intact payload: a truncated field means
-            // the whole message is malformed, not that the field exists.
+            // Presence requires an intact payload: a truncated field means malformed, not present.
             return SkipPayload(ptr, end, wire);
         }
         if (!SkipPayload(ptr, end, wire))
@@ -167,9 +160,8 @@ struct FieldSpan {
     const uint8_t* end = nullptr;
 };
 
-// Cursor over a message's top-level fields. Next() returns false at clean
-// end-of-buffer AND on malformed input (truncated varint, overlong payload,
-// unknown wire type, field number 0); Malformed() distinguishes the two.
+// Next() returns false at clean end-of-buffer AND on malformed input (truncated
+// varint, overlong payload, unknown wire type, field 0); Malformed() distinguishes.
 class Walker {
 public:
     Walker(const uint8_t* body, uint32_t cbBody) : ptr_(body), end_(body ? body + cbBody : body) {}
@@ -217,9 +209,7 @@ public:
         return true;
     }
 
-    // True when Next() stopped on malformed input (truncated varint, overlong
-    // payload, unknown wire type) rather than clean end-of-buffer. Strict
-    // callers reject the whole message when this is set after the walk.
+    // Strict callers reject the whole message when this is set after the walk.
     bool Malformed() const { return malformed_; }
 
 private:
@@ -234,9 +224,8 @@ private:
     bool malformed_ = false;
 };
 
-// Rebuilds the message without every occurrence of the listed field numbers.
-// Returns nullopt on malformed input; otherwise the pruned serialization
-// (identical bytes apart from the removed fields).
+// Removes every occurrence of the listed fields; nullopt on malformed input,
+// otherwise identical bytes apart from the removed fields.
 inline std::optional<std::vector<uint8_t>> WithoutFields(const uint8_t* body, uint32_t cbBody,
                                                          const std::set<uint32_t>& remove) {
     const uint8_t* ptr = body;
@@ -276,7 +265,6 @@ inline void AppendFixed64Field(std::vector<uint8_t>& body, uint32_t field, uint6
     }
 }
 
-// Appends a length-delimited field from raw submessage/bytes payload.
 inline void AppendBytesField(std::vector<uint8_t>& body, uint32_t field, const uint8_t* data, size_t size) {
     WriteVarint(body, (static_cast<uint64_t>(field) << 3) | WireLengthDelim);
     WriteVarint(body, size);

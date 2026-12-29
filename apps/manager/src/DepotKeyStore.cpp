@@ -133,13 +133,12 @@ void ImportKeysFromConfigVdf() {
     }
 }
 
-// Downloads depotkeys.bin from the first responsive CDN mirror, validates
-// checksum + header, applies it and persists the cache. minCount gates the
-// background hot-reload (only strictly larger databases win); cold start
-// passes 0. Returns true when a valid remote database was seen (even if the
-// count gate rejected it), false when every mirror failed.
-// storeLockHeld: cold start runs under g_storeMutex already; the background
-// thread must take it around the record swap itself.
+// Fetch depotkeys.bin from the first responsive mirror, validate checksum +
+// header, apply and persist the cache. minCount gates hot-reload (only
+// strictly larger databases win; cold start passes 0). Returns true when a
+// valid remote database was seen (even if the count gate rejected it), false
+// when every mirror failed. storeLockHeld: cold start already holds
+// g_storeMutex; the background thread must take it around the record swap.
 bool FetchAndApplyRemoteKeys(size_t minCount, const std::string& targetCacheFile, bool storeLockHeld) {
     const std::vector<std::string> remoteUrls = {
         OmniEndpoints::GitHub::kDepotKeysJsDelivr, OmniEndpoints::GitHub::kDepotKeysFastly,
@@ -189,19 +188,14 @@ bool FetchAndApplyRemoteKeys(size_t minCount, const std::string& targetCacheFile
     return false;
 }
 
-// The refresh runs on a detached worker whose lifetime is tracked here.
-// Before this existed the thread was detached outright and untracked, which
-// left it rewriting g_records (resize + memcpy + sort over ~176k entries) while
-// the process was already tearing that global down - a SEGFAULT on exit once
-// the database grew large enough for the swap to outlive main(). DepotKeyStore
-// is only linked into the manager CLI, never the injected core, so waiting for
-// it here cannot reintroduce the DLL-unload abort that 5160120 removed
-// elsewhere.
+// Tracked worker lifetime: an untracked detached thread once rewrote g_records
+// (resize + memcpy + sort over ~176k entries) during static destruction -
+// SEGFAULT on exit. Waiting here is safe: DepotKeyStore links only into the
+// manager CLI, never the injected core, so no DLL-unload abort (cf. 5160120).
 //
-// `done` is published by the worker itself, which is what lets Shutdown() wait
-// with a deadline. A plain join() cannot: the worker walks up to four CDN
-// mirrors at 6s each, so an unreachable mirror set stalls every exit path in
-// the CLI for up to 24s.
+// `done` is published by the worker so Shutdown() can wait with a deadline.
+// A plain join() cannot: up to four CDN mirrors at 6s each would stall every
+// CLI exit path for up to 24s on an unreachable mirror set.
 struct BackgroundRefresh {
     std::thread worker;
     std::shared_ptr<std::atomic<bool>> done;
@@ -209,30 +203,25 @@ struct BackgroundRefresh {
 std::mutex g_backgroundMutex;
 std::unique_ptr<BackgroundRefresh> g_background;
 
-// Upper bound on how long Shutdown() waits for an in-flight refresh. One mirror
-// attempt (6s) plus the record swap; past that the mirror set is treated as
-// unreachable and the worker is abandoned rather than holding up process exit.
+// Shutdown() wait budget: one mirror attempt (6s) plus the record swap; past
+// that the worker is abandoned rather than holding up process exit.
 constexpr auto kShutdownWaitBudget = std::chrono::seconds(10);
 
-// Called by Initialize with g_storeMutex held, so it must not join or wait: the
-// previous refresh takes g_storeMutex around its record swap, and waiting for
-// it here would deadlock. Only the handle is released; Shutdown() is what
-// actually waits, and it runs with no store lock held.
+// Called by Initialize with g_storeMutex held: must not join or wait - the
+// previous refresh takes that lock around its record swap (deadlock). Only the
+// handle is released here; Shutdown() waits, with no store lock held.
 void TriggerAsyncBackgroundUpdate(size_t localCount, const std::string& targetCacheFile) {
     std::lock_guard<std::mutex> guard(g_backgroundMutex);
-    // One refresh at a time. A second Initialize (the CLI re-initialises per
-    // command, and tests call it repeatedly) must not spawn a second worker:
-    // both would walk the mirrors and both would reset g_records, so the loser
-    // of the race can publish an older database over a newer one. Skipping is
-    // also cheaper - the in-flight worker is already fetching the same file.
+    // One refresh at a time: a second Initialize (CLI re-inits per command,
+    // tests repeat it) must not spawn a second worker - the race loser could
+    // publish an older database over a newer one.
     if (g_background && g_background->worker.joinable() && !g_background->done->load()) {
         spdlog::debug("DepotKeyStore: background refresh already in flight; not starting another");
         return;
     }
-    // A worker whose `done` is already set has finished touching g_records, so
-    // reaping it cannot block - and it must not be reaped while it might still
-    // be waiting on g_storeMutex, which this caller holds. `done` is published
-    // after the last store access, so a set flag means the worker is past that.
+    // `done` is published after the last g_records access: a set flag means
+    // reaping cannot block, and the worker is no longer waiting on
+    // g_storeMutex, which this caller holds.
     if (g_background && g_background->worker.joinable()) {
         g_background->worker.detach();
     }
@@ -249,13 +238,12 @@ void TriggerAsyncBackgroundUpdate(size_t localCount, const std::string& targetCa
 
 void DepotKeyStore::Shutdown() {
     // Never called with g_storeMutex held: the worker takes it around the
-    // record swap, so waiting while holding it would deadlock.
+    // record swap (deadlock).
     std::lock_guard<std::mutex> guard(g_backgroundMutex);
     if (!g_background || !g_background->worker.joinable()) {
         return;
     }
-    // If the worker already finished, join() reaps it immediately and no
-    // deadline is needed. Only a still-running worker costs the wait below.
+    // Finished worker: join() reaps immediately; only a running one costs the wait.
     if (!g_background->done->load()) {
         const auto deadline = std::chrono::steady_clock::now() + kShutdownWaitBudget;
         while (!g_background->done->load() && std::chrono::steady_clock::now() < deadline) {
@@ -265,9 +253,9 @@ void DepotKeyStore::Shutdown() {
     if (g_background->done->load()) {
         g_background->worker.join();
     } else {
-        // Abandon rather than block exit: the worker may still touch g_records,
-        // which is the pre-existing detach hazard, but stalling every command
-        // for an unreachable mirror set is worse than that race on exit.
+        // Abandon rather than block exit: the worker may still touch g_records
+        // (detach hazard), but stalling every command on unreachable mirrors
+        // is worse than that race on exit.
         spdlog::warn("DepotKeyStore: background refresh still running after {}s budget; abandoning it",
                      kShutdownWaitBudget.count());
         g_background->worker.detach();
@@ -425,9 +413,9 @@ std::unordered_map<uint32_t, std::string> DepotKeyStore::FindKeysForDepotIds(con
 std::unordered_map<uint32_t, std::string>
 DepotKeyStore::FindKeysForUnlock(uint32_t appId, const std::vector<uint32_t>& dlcAppIds,
                                  const std::vector<uint32_t>& officialDepotIds) {
-    // Exact metadata is the safe source: a DLC AppID is not necessarily a DepotID,
-    // and a numeric neighborhood can contain keys for an unrelated application.
-    // Keep the legacy fallback only for callers that have no official depot list.
+    // Exact metadata is the safe source: a DLC AppID is not necessarily a
+    // DepotID, and numeric neighborhoods can hold unrelated apps' keys. Legacy
+    // fallback only for callers without an official depot list.
     if (!officialDepotIds.empty()) {
         return FindKeysForDepotIds(officialDepotIds);
     }

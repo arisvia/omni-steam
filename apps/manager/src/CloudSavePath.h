@@ -19,9 +19,8 @@ inline int HexDigit(char c) {
 }
 } // namespace detail
 
-// Resolves a PROPFIND href beneath the exact backup directory being walked.
-// The response is untrusted: decoded separators and dot segments must never
-// escape the local restore root, including on a different host OS.
+// Resolve a PROPFIND href beneath the walked backup directory: the response is
+// untrusted - decoded separators/dot segments must never escape the restore root.
 inline std::optional<std::filesystem::path> ResolveRestorePath(const std::string& localRoot, const std::string& href,
                                                                const std::string& remoteDir) {
     if (localRoot.empty())

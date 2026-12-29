@@ -21,9 +21,8 @@ namespace fs = std::filesystem;
 
 namespace {
 
-// Double-buffered store: readers always see a fully populated snapshot while
-// the hot-reload thread rebuilds the inactive slot, then swaps atomically
-// under the mutex.
+// Double-buffered: readers see a complete snapshot while hot-reload rebuilds the
+// inactive slot, then swaps under the mutex.
 struct LuaData {
     std::unordered_set<uint32_t> unlockedApps;
     std::unordered_map<uint32_t, std::vector<uint8_t>> depotKeys;
@@ -33,10 +32,8 @@ struct LuaData {
     std::unordered_map<uint32_t, std::string> statSteamIds;
     std::unordered_map<uint32_t, std::string> legacyCdKeys;
     std::string eticketUrl;
-    // Base games, taken from the script filename ("105600.lua" -> 105600).
-    // unlockedApps cannot serve this purpose: a keyed addappid registers BOTH a
-    // depot key and an unlock, so depot ids sit in unlockedApps too, and only a
-    // game has DLC to discover.
+    // Base games from the script filename ("105600.lua" -> 105600). unlockedApps also
+    // holds depot ids (keyed addappid registers both); only games have DLC.
     std::unordered_set<uint32_t> baseApps;
 };
 
@@ -80,11 +77,8 @@ static int Lua_AddAppId(lua_State* L) {
     if (!keyHex.empty()) {
         auto bytes = OmniPlatform::Encoding::HexToBytes(keyHex);
         target->depotKeys[appId] = bytes;
-        // Upstream semantics: a keyed addappid is BOTH a decryption key AND an
-        // unlock registration. The GetOrAddAppData skip-flag hook protects the
-        // license pipeline from pure-depot placeholders, so registering keyed
-        // ids as unlock targets is safe and keeps DLC/main entries in the
-        // library model.
+        // Upstream semantics: keyed addappid = decryption key AND unlock. The
+        // GetOrAddAppData skip-flag hook shields the pipeline from depot placeholders.
         target->unlockedApps.insert(appId);
         spdlog::info("Lua: adddepot/key {} ({} bytes)", appId, bytes.size());
     } else {
@@ -265,9 +259,7 @@ void RegisterLuaApi(lua_State* L, LuaData* target) {
 }
 
 void RunLuaFile(const std::string& filePath, LuaData* target) {
-    // The script filename is the base game: "105600.lua" -> 105600. Recorded
-    // BEFORE the file runs so a script that fails to parse still cannot leave
-    // its id half-registered.
+    // Recorded BEFORE the file runs: a parse failure must not leave the id half-registered.
     {
         const std::string stem = fs::path(filePath).stem().string();
         const bool numeric =
@@ -357,9 +349,8 @@ void ReloadDirectories(const std::vector<std::string>& dirPaths) {
     spdlog::info("LuaConfig: Configuration snapshot activated");
 }
 
-// App and depot IDs are matched against both maps: parsing can file an id
-// under either (a depot key's appid, an unlock's dlc list), so callers only
-// ever ask "did the user configure this id?".
+// Matches both maps: parsing files an id under either (depot key's appid, unlock's
+// dlc list); callers only ask "did the user configure this id?".
 bool Has(uint32_t id) {
     std::lock_guard<std::mutex> lock(g_luaMutex);
     const LuaData& active = g_slots[g_activeSlot];

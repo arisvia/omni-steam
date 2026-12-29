@@ -311,9 +311,8 @@ int DaemonService::RunDaemon(uint16_t webPort) {
     }
 #else
     // Only the Windows tray loop consumes this result; the loop below polls
-    // WebServer::IsRunning() regardless. Consume it here so the Linux and macOS
-    // legs do not trip clang-diagnostic-unused-variable, which
-    // WarningsAsErrors: 'clang-diagnostic-*' promotes to an error.
+    // WebServer::IsRunning() regardless. Consumed here so Linux/macOS legs avoid
+    // clang-diagnostic-unused-variable (WarningsAsErrors: 'clang-diagnostic-*').
     (void)serverStarted;
 #endif
     while (g_daemonRunning.load() && WebServer::IsRunning()) {

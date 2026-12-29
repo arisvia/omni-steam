@@ -104,17 +104,15 @@ std::vector<std::string> Paths::GetCandidateLuaDirectories() {
 
     auto addDir = [&](const std::string& d) {
         if (!d.empty()) {
-            // Resolve against the current working directory BEFORE dedup so
-            // "config/lua" and "<steam>/config/lua" (same physical folder when
-            // the CWD is the Steam root) collapse into one entry instead of
-            // double-loading every script.
+            // Resolve against the CWD BEFORE dedup so "config/lua" and
+            // "<steam>/config/lua" (same folder when CWD is the Steam root)
+            // collapse into one entry instead of double-loading every script.
             std::error_code ec;
             auto canonical = fs::weakly_canonical(fs::path(d), ec);
             std::string normalized = (ec ? fs::path(d).lexically_normal() : canonical).generic_string();
 #if defined(OMNI_PLATFORM_WINDOWS)
-            // Windows paths are case-insensitive; the registry may hand back a
-            // different drive-letter casing than cwd-derived paths, which would
-            // defeat the exact-match dedup below.
+            // Windows paths are case-insensitive: the registry may return a
+            // different drive-letter casing, defeating exact-match dedup below.
             normalized = OmniPlatform::Encoding::ToLower(normalized);
 #endif
             if (!seen.contains(normalized)) {

@@ -71,8 +71,7 @@ void LoadOmniSteamCore() {
 
     char exePath[MAX_PATH] = {};
     const DWORD exeLen = GetModuleFileNameA(nullptr, exePath, MAX_PATH);
-    // A truncated or unreadable host path is not trustworthy: skip injection
-    // rather than risk loading the core into the wrong process.
+    // Truncated/unreadable host path: skip injection rather than risk the wrong process.
     if (exeLen == 0 || exeLen >= MAX_PATH)
         return;
 
@@ -86,9 +85,9 @@ void LoadOmniSteamCore() {
         return; // Never inject into steamwebhelper.exe
     }
 
-    // Prefer the proxy's own directory: the core ships beside the proxy in the
-    // Steam root, so this is immune to host CWD/exe relocation. Fall back to
-    // the host exe directory and finally the default search order.
+    // Prefer the proxy's own directory: the core ships beside it in the Steam
+    // root, immune to host CWD/exe relocation. Then host exe dir, then default
+    // search order.
     if (g_selfModule) {
         char selfPath[MAX_PATH] = {};
         const DWORD selfLen = GetModuleFileNameA(g_selfModule, selfPath, MAX_PATH);

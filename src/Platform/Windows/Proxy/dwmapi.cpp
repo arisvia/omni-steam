@@ -3,32 +3,22 @@
 #include <cctype>
 #include <string>
 
-// dwmapi proxy: Steam's own entry point into the client.
+// dwmapi proxy: Steam's own entry point into the client. SteamUI.dll and
+// bin\vgui2_s.dll statically import dwmapi.dll, so it loads during UI bring-up,
+// before steamclient64.dll - the core can hash and hook without racing the
+// client. dwmapi is not a KnownDLL and steam.exe's manifest declares no SxS
+// redirect for it, so the application-directory proxy wins.
 //
-// SteamUI.dll and bin\vgui2_s.dll both STATICALLY import dwmapi.dll, so the
-// loader resolves it while steam.exe is still bringing up its UI - before
-// steamclient64.dll is mapped. That ordering is what the core needs: it can
-// hash the target module and install hooks without racing the client.
+// The two exports Steam imports get exact signatures; the rest of the public
+// Dwm* API is re-exported with matching parameter widths (opaque SDK types as
+// pointer/DWORD equivalents - the x64 ABI only cares about widths, and this
+// avoids a dwmapi.h dependency). Dwmp* internals are NOT exported: undocumented
+// signatures would hand callers a wrong-ABI function.
 //
-// dwmapi is not in the KnownDLLs list, and steam.exe's embedded manifest
-// declares only Microsoft.Windows.Common-Controls, so neither KnownDLLs nor
-// SxS redirects this import - the application directory wins and this proxy
-// loads.
-//
-// Scope: the two exports Steam imports by name get exact signatures. The rest
-// of the public Dwm* API is re-exported with matching parameter widths so the
-// proxy is a drop-in for anything that resolves dwmapi by name from the Steam
-// root. Opaque SDK types are spelled as pointer/DWORD equivalents rather than
-// pulled from dwmapi.h: the x64 ABI only cares about argument widths, and this
-// keeps the build free of a Windows SDK header dependency. Dwmp* internals are
-// deliberately NOT exported - their signatures are undocumented, and a proxy
-// that guesses them would hand callers a wrong-ABI function.
-//
-// ABI hazard: a wrapper MUST NOT call anything before forwarding. On x64 a
-// call clobbers rcx/rdx/r8/r9 and xmm0-3, which hold the caller's arguments,
-// so a lazy "resolve the real DLL if the handle is null" branch would hand the
-// real function garbage. The real DLL is therefore loaded exactly once in
-// DllMain on the loader thread, and the wrappers only ever read a global.
+// ABI hazard: a wrapper MUST NOT call anything before forwarding - on x64 a
+// call clobbers rcx/rdx/r8/r9 and xmm0-3, which hold the caller's arguments.
+// The real DLL is therefore loaded exactly once in DllMain on the loader
+// thread, and the wrappers only ever read a global.
 
 namespace {
 
@@ -73,8 +63,7 @@ void LoadOmniSteamCore() {
 
     char exePath[MAX_PATH] = {};
     const DWORD exeLen = GetModuleFileNameA(nullptr, exePath, MAX_PATH);
-    // A truncated or unreadable host path is not trustworthy: skip injection
-    // rather than risk loading the core into the wrong process.
+    // Truncated/unreadable host path: skip injection rather than risk the wrong process.
     if (exeLen == 0 || exeLen >= MAX_PATH)
         return;
 
@@ -88,9 +77,9 @@ void LoadOmniSteamCore() {
         return; // Never inject into steamwebhelper.exe
     }
 
-    // Prefer the proxy's own directory: the core ships beside the proxy in the
-    // Steam root, so this is immune to host CWD/exe relocation. Fall back to
-    // the host exe directory and finally the default search order.
+    // Prefer the proxy's own directory: the core ships beside it in the Steam
+    // root, immune to host CWD/exe relocation. Then host exe dir, then default
+    // search order.
     if (g_selfModule) {
         char selfPath[MAX_PATH] = {};
         const DWORD selfLen = GetModuleFileNameA(g_selfModule, selfPath, MAX_PATH);
@@ -113,11 +102,9 @@ void LoadOmniSteamCore() {
     LoadLibraryA("libomnisteam.dll");
 }
 
-// Forward an export whose arguments are all register-passed on x64. The body
-// reads one global and then tail-calls: nothing is invoked before the real
-// function, so the caller's argument registers are still intact. A missing real
-// function yields `fallback` instead of crashing - Steam cannot start without a
-// working dwmapi, so a hard failure here would take the client out.
+// Forward a register-passed export: read one global, then tail-call, so the
+// caller's argument registers stay intact. A missing real function yields
+// `fallback` - Steam cannot start without a working dwmapi.
 #define FORWARD(ret, fallback, name, params, ...)                                                                      \
     ret WINAPI name params {                                                                                           \
         using t = ret(WINAPI*) params;                                                                                 \
@@ -139,8 +126,8 @@ FORWARD(HRESULT, E_NOTIMPL, DwmSetWindowAttribute,
 FORWARD(HRESULT, E_NOTIMPL, DwmExtendFrameIntoClientArea, (HWND hwnd, const DwmMargins* pMarInset), hwnd, pMarInset)
 
 // ── Remaining public surface, forwarded so the proxy is a drop-in ────────────
-// Steam imports none of these; they exist so a dwmapi.dll in the Steam root
-// does not break another tool that resolves the module by name.
+// Steam imports none of these; they keep other tools that resolve dwmapi by
+// name working.
 
 FORWARD(HRESULT, E_NOTIMPL, DwmEnableComposition, (UINT uCompositionAction), uCompositionAction)
 FORWARD(HRESULT, E_NOTIMPL, DwmAttachMilContent, (HWND hwnd), hwnd)
@@ -181,8 +168,7 @@ FORWARD(HRESULT, E_NOTIMPL, DwmUnregisterThumbnail, (HANDLE hThumbnailId), hThum
 FORWARD(HRESULT, E_NOTIMPL, DwmUpdateThumbnailProperties, (HANDLE hThumbnailId, const void* ptnProperties),
         hThumbnailId, ptnProperties)
 
-// No-argument export: spelled out because the forwarding macro needs at least
-// one variadic argument to form the call expression.
+// Spelled out: the forwarding macro needs at least one variadic argument.
 HRESULT WINAPI DwmFlush() {
     using t = HRESULT(WINAPI*)();
     if (t real = Resolve<t>("DwmFlush"))
@@ -190,7 +176,6 @@ HRESULT WINAPI DwmFlush() {
     return E_NOTIMPL;
 }
 
-// BOOL DwmDefWindowProc(HWND, UINT, WPARAM, LPARAM, LRESULT*) - out-param.
 BOOL WINAPI DwmDefWindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, LRESULT* plResult) {
     using t = BOOL(WINAPI*)(HWND, UINT, WPARAM, LPARAM, LRESULT*);
     if (t real = Resolve<t>("DwmDefWindowProc"))
@@ -205,10 +190,8 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD dwReason, LPVOID /*lpReserved*/) {
         DisableThreadLibraryCalls(hModule);
         g_selfModule = hModule;
 
-        // Resolve the real DLL here, on the loader thread, so no forwarded call
-        // ever has to invoke a function before tail-calling the real one (see
-        // the ABI note above). dwmapi is a static import of SteamUI.dll, so this
-        // runs at UI bring-up - far earlier than xinput1_4's lazy load.
+        // Resolve the real DLL on the loader thread so no forwarded call ever
+        // invokes a function before tail-calling the real one (ABI note above).
         LoadRealDwmapi();
 
         HMODULE pinnedSelf = nullptr;

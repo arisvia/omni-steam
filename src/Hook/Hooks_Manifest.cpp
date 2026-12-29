@@ -53,7 +53,6 @@ bool EnsureDepotManifest(uint32_t depotId, uint64_t manifestId) {
 void Install() {
     spdlog::info("Hooks_Manifest: Manifest redirection engine initialized");
 
-    // Pre-cache manifests for all configured depots directly from manifestIds mapping
     auto manifestMap = LuaConfig::GetManifestIds();
     for (const auto& kv : manifestMap) {
         uint32_t depotId = kv.first;

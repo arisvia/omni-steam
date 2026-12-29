@@ -59,9 +59,8 @@ RESOLVE_FUNC(ProcessPendingLicenseUpdates, bool, void*);
 
 } // namespace
 
-// CUtlMemoryGrow resolution lives at file scope (outside the anonymous
-// namespace) so the header-resident detail::GrowAndAppend template reads the
-// exact pointer Install() writes via the accessor below.
+// File scope (outside the anonymous namespace) so the header-resident GrowAndAppend
+// template reads the exact pointer Install() writes via the accessor.
 RESOLVE_FUNC(CUtlMemoryGrow, void*, void*, int);
 
 namespace Hooks_Package::detail {
@@ -129,20 +128,16 @@ std::vector<AppId_t> CollectDesiredAppIds() {
     auto unlockedApps = LuaConfig::GetUnlockedApps();
     std::set<AppId_t> allApps(unlockedApps.begin(), unlockedApps.end());
     if (Config::IsAutoUnlockDlcEnabled()) {
-        // Scope DLC auto-unlock to base games that are STILL configured via
-        // Lua. Without this, removing a game's script leaves its previously
-        // discovered DLCs in dlc_cache.bin unlocking forever (zombie DLCs).
+        // Scope DLC auto-unlock to bases STILL configured via Lua; otherwise removed
+        // scripts leave their dlc_cache.bin DLCs unlocking forever (zombie DLCs).
         auto baseApps = unlockedApps;
         auto scopedDlcs = Metadata::DlcStore::GetDlcsForBases(std::set<uint32_t>(baseApps.begin(), baseApps.end()));
         allApps.insert(scopedDlcs.begin(), scopedDlcs.end());
     }
-    // IMPORTANT: only REAL apps may enter Package 0's AppIdVec. The client's
-    // ProcessPendingLicenseUpdates blocks until every entry has resolved
-    // appinfo; pure depot ids (placeholders only) would stall the whole
-    // license refresh and keep uninstalled games out of the library sidebar.
-    // Main games carrying decryption keys are promoted into unlockedApps by
-    // LuaConfig (script filename heuristic), so unlockedApps is sufficient.
-    // Never inject Valve-shared redistributables (VC++ runtimes, DirectX...).
+    // Only REAL apps may enter AppIdVec: ProcessPendingLicenseUpdates blocks until
+    // every entry has appinfo, so pure depot ids stall the license refresh. Keyed
+    // main games are already promoted into unlockedApps by LuaConfig. Never inject
+    // Valve redistributables (VC++ runtimes, DirectX...).
     std::vector<AppId_t> filtered;
     filtered.reserve(allApps.size());
     size_t excluded = 0;
@@ -232,8 +227,7 @@ bool InitFakeLicenseOnce(PackageInfo* pPkg) {
     if (!pPkg)
         return false;
 
-    // Mirror upstream: injecting into a package that is not yet Available
-    // (Preorder/Unavailable/Invalid) silently corrupts the license view.
+    // Injecting into a non-Available package (Preorder/Unavailable/Invalid) corrupts the license view.
     if (pPkg->Status != EPackageStatus::Available) {
         spdlog::warn("Hooks_Package: Package 0 status {} != Available, deferring license injection",
                      static_cast<int>(pPkg->Status));
@@ -250,9 +244,8 @@ bool InitFakeLicenseOnce(PackageInfo* pPkg) {
         g_pInjectedPackage = pPkg;
         g_licenseInitialized.store(true);
     }
-    // CRITICAL: run the refresh OUTSIDE g_injectMutex. oProcessPendingLicense
-    // Updates executes client code that re-enters our GetOrAddAppData hook,
-    // whose rare path locks the same mutex -> self-deadlock if held here.
+    // Refresh OUTSIDE g_injectMutex: ProcessPendingLicenseUpdates re-enters our
+    // GetOrAddAppData hook, whose rare path locks the same mutex -> self-deadlock.
     g_licenseRefreshPending.store(true);
     TryProcessPendingLicenseRefresh();
     return true;
@@ -333,16 +326,12 @@ HOOK_FUNC(CheckAppOwnership, bool, void* pObj, uint32_t appId, void* pOwn) {
 
     bool result = oCheckAppOwnership ? oCheckAppOwnership(pObj, appId, pOwn) : false;
     if (result && pOwn) {
-        // Layout probe for core_status.json / the smoke gate. The client just
-        // filled this AppOwnership for a license it really holds, so the three
-        // fields the injection writes must decode sanely AT OUR OFFSETS:
-        // bOwnsLicense (0x24) set, a non-zero PackageId (0x00), and a
-        // ReleaseState (0x04) inside the enum. A layout that shifted by a byte
-        // fails all three at once, which is precisely the failure an attached
-        // hook and a living process cannot show.
+        // Layout probe (core_status.json / smoke gate): the client just filled this
+        // AppOwnership for a real license, so our offsets must decode sanely:
+        // bOwnsLicense (0x24) set, PackageId (0x00) non-zero, ReleaseState (0x04)
+        // inside the enum. A one-byte shift fails all three at once.
         if (IsValveRedistributionAppId(appId)) {
-            // Public redistributables are owned through Package 0 by design;
-            // their native result is not evidence for the injected-license ABI.
+            // Redistributables are owned via Package 0 by design; not evidence for the injected ABI.
             TryInitFakeLicenseOnce();
             TryProcessPendingLicenseRefresh();
             return true;
@@ -368,20 +357,17 @@ HOOK_FUNC(CheckAppOwnership, bool, void* pObj, uint32_t appId, void* pOwn) {
         g_licenseRefreshPending.store(true);
     }
     TryProcessPendingLicenseRefresh();
-    // 1. Anti-Cheat Protected Game Check -> Silent bypass to native logic to guarantee account safety
+    // Anti-cheat protected apps: pass through to the native check for account safety.
     if (Security::AntiCheatGuard::IsProtectedApp(appId)) {
         spdlog::debug("Hooks_Package: AppID {} is protected by anti-cheat whitelist; executing native check", appId);
         return result;
     }
 
     if (result) {
-        // App is natively owned; discover its DLCs ONLY when it is explicitly
-        // configured via Lua. Discovering for every owned game would grow the
-        // injection set unboundedly (Half-Life, Portal, ...) and re-pollute
-        // the license view with titles the user never asked to unlock.
-        // Only base games have DLC to discover. Has() is true for depot ids too
-        // (a keyed addappid registers both a key and an unlock), which sent 39
-        // pointless metadata lookups at startup for depot ids like 105601.
+        // Natively owned: discover DLCs only for Lua-configured base games, else the
+        // injection set grows unboundedly with titles nobody asked to unlock. Has()
+        // also matches depot ids (keyed addappid registers both), which sent 39
+        // pointless startup lookups for depot ids like 105601 - hence IsConfiguredApp.
         if (Config::IsAutoUnlockDlcEnabled() && LuaConfig::IsConfiguredApp(appId)) {
             Metadata::DlcStore::AsyncFetchAppDlcs(appId);
         }
@@ -401,15 +387,10 @@ HOOK_FUNC(CheckAppOwnership, bool, void* pObj, uint32_t appId, void* pOwn) {
             pOwnership->bFreeLicense = false;
             pOwnership->bBorrowed = false;
             pOwnership->bFamilyShared = false;
-            // Pointing PackageId at the injected package is not enough on its
-            // own: any residual license-state flag left over from the client's
-            // own (unowned) verdict keeps being tracked by the client. A
-            // borrowed/shared entry keeps consuming the lender's slot and can
-            // still be reclaimed on expiry; a locked/pending/expired entry
-            // makes the client re-verify before it will proceed, and a guest
-            // pass expires on its own schedule. Clearing them makes the
-            // injected license indistinguishable from a permanent first-party
-            // grant, so the client follows its normal signed-in flow.
+            // PackageId alone is not enough: residual flags from the client's unowned
+            // verdict stay tracked - borrowed/shared entries consume the lender's slot
+            // and can be reclaimed, locked/pending/expired force re-verification, guest
+            // passes expire. Clearing them makes the grant look permanent first-party.
             pOwnership->bLicenseLocked = false;
             pOwnership->bLicensePending = false;
             pOwnership->bLicenseExpired = false;

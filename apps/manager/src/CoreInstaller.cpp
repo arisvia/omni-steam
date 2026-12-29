@@ -23,18 +23,16 @@ namespace Manager {
 namespace {
 
 #if defined(OMNI_PLATFORM_WINDOWS)
-// Marks a Steam root whose dwmapi.dll / xinput1_4.dll were placed by this
-// installer. dwmapi.dll is a name other tools also claim there, so uninstall
-// only deletes it when this marker proves ownership. Every use sits inside a
-// Windows guard, so the definition does too: outside it, the Linux and macOS
-// legs see an unused constant and clang-tidy promotes that to an error via
+// Ownership marker for proxies this installer placed: dwmapi.dll is a name
+// other tools also claim, so uninstall deletes it only when the marker proves
+// ownership. Defined inside the Windows guard with its users - outside it the
+// Linux/macOS legs see an unused constant and clang-tidy errors via
 // WarningsAsErrors: 'clang-diagnostic-*'.
 constexpr const char* kDwmapiOwnershipMarker = "omnisteam-core.marker";
 #endif
 
-// Copies harvested signature TOMLs (tools/harvest_signatures.py output) from
-// a deployment sibling directory into the cache so PatternLoader can consume
-// them on the next Steam start.
+// Copy harvested signature TOMLs (tools/harvest_signatures.py output) from a
+// deployment sibling directory into the cache for PatternLoader's next start.
 void SyncSignatureFiles() {
     std::vector<std::string> searchDirs = {
         "signatures",
@@ -50,9 +48,9 @@ void SyncSignatureFiles() {
         std::error_code ec;
         if (!fs::exists(dir, ec))
             continue;
-        // Repository layout is signatures/<platform>/<hash16>.toml (matching the
-        // CDN layout PatternLoader's remote tier fetches from), so iteration must
-        // be recursive and preserve the relative platform subdirectory.
+        // Layout is signatures/<platform>/<hash16>.toml (matches the CDN layout
+        // PatternLoader's remote tier fetches): recurse and preserve the
+        // relative platform subdirectory.
         for (const auto& entry : fs::recursive_directory_iterator(dir, ec)) {
             if (!entry.is_regular_file() || entry.path().extension() != ".toml")
                 continue;
@@ -80,8 +78,7 @@ CoreStatusInfo CoreInstaller::GetStatus() {
 
 #if defined(OMNI_PLATFORM_WINDOWS)
     // dwmapi.dll is the default entry point; xinput1_4.dll is an optional
-    // fallback that is only built on request. Either proxy alongside the core
-    // counts as installed, so an xinput-only deployment still reports true.
+    // build. Either proxy alongside the core counts as installed.
     std::string coreDll = (fs::path(info.steamInstallPath) / "libomnisteam.dll").generic_string();
     std::string dwmapiDll = (fs::path(info.steamInstallPath) / "dwmapi.dll").generic_string();
     std::string xinputDll = (fs::path(info.steamInstallPath) / "xinput1_4.dll").generic_string();
@@ -160,9 +157,8 @@ std::string CoreInstaller::GetLatestRemoteVersion(const std::string& channel) {
 }
 
 InstallResult CoreInstaller::InstallCore(const std::string& channel) {
-    // The nightly channel has no producer: no workflow publishes a `nightly`
-    // branch or nightly assets, so every URL below would 404 and the user
-    // would only see a generic download failure. Fail fast with the truth.
+    // The nightly channel has no producer (no workflow publishes nightly
+    // assets): every URL below would 404. Fail fast with the truth.
     if (channel == "nightly") {
         return {false, "Nightly 渠道暂未开放（没有发布流水线产出每夜构建）。请使用默认 release 渠道，"
                        "或从本地构建产物安装。"};
@@ -204,10 +200,9 @@ InstallResult CoreInstaller::InstallCore(const std::string& channel) {
         (fs::path(OmniPlatform::Process::GetExecutablePath()).parent_path()).generic_string()};
     for (const auto& d : localSearchDirs) {
         std::string coreDll = (fs::path(d) / "libomnisteam.dll").generic_string();
-        // dwmapi.dll is the required entry point (static import of SteamUI.dll,
-        // resolved during UI bring-up). xinput1_4.dll is only built when
-        // OMNISTEAM_BUILD_XINPUT_PROXY is on, so its absence is normal and must
-        // not fail the deployment.
+        // dwmapi.dll is required (static import of SteamUI.dll, resolved during
+        // UI bring-up); xinput1_4.dll only exists with OMNISTEAM_BUILD_XINPUT_PROXY,
+        // so its absence must not fail the deployment.
         std::string dwmapiDll = (fs::path(d) / "dwmapi.dll").generic_string();
         std::string xinputDll = (fs::path(d) / "xinput1_4.dll").generic_string();
         std::error_code existsError;
@@ -247,9 +242,9 @@ InstallResult CoreInstaller::InstallCore(const std::string& channel) {
     }
 #endif
 
-    // 2. Fetch from GitHub releases with automatic fallback URLs and archive
-    //    extraction. Only release assets exist: binaries are never committed to
-    //    main/nightly branches, so raw-branch fallbacks would always 404.
+    // 2. Fetch from GitHub releases with fallback URLs + archive extraction.
+    //    Only release assets exist - binaries are never committed to branches,
+    //    so raw-branch fallbacks would always 404.
     for (const auto& assetName : assetCandidates) {
         std::vector<std::string> downloadSources;
         downloadSources.push_back(std::string(OmniEndpoints::GitHub::kReleasesLatestDownload) + assetName);
@@ -298,8 +293,8 @@ InstallResult CoreInstaller::InstallCore(const std::string& channel) {
                     continue;
                 }
 #if defined(OMNI_PLATFORM_WINDOWS)
-                // An extracted archive is this installer's deployment too, so
-                // mark ownership for UninstallCore before reporting success.
+                // Extracted archives are this installer's deployment too: mark
+                // ownership for UninstallCore before reporting success.
                 {
                     std::ofstream markerOut((fs::path(steamPath) / kDwmapiOwnershipMarker).generic_string(),
                                             std::ios::trunc);
@@ -327,9 +322,8 @@ bool CoreInstaller::UninstallCore() {
     bool removedAny = false;
 
 #if defined(OMNI_PLATFORM_WINDOWS)
-    // dwmapi.dll is a name another tool may also claim in the Steam root, so it
-    // is removed only when the install marker proves this installer put it
-    // there. libomnisteam.dll is unambiguous and always removed.
+    // dwmapi.dll may be claimed by another tool: remove only when the install
+    // marker proves ownership. libomnisteam.dll is unambiguous, always removed.
     const std::string marker = (fs::path(steamPath) / kDwmapiOwnershipMarker).generic_string();
     std::vector<std::string> files = {"libomnisteam.dll"};
     std::error_code markerError;

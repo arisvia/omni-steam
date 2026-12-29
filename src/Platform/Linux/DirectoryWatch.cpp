@@ -18,37 +18,30 @@ namespace {
 std::atomic<bool> g_watching{false};
 std::thread g_watchThread;
 
-// One watch generation. The thread is detached, so it cannot be joined; the
-// cancel flag lets it exit on its own and `closed` lets StopWatch wait until
-// the inotify descriptor is really released instead of returning while the
-// thread still holds it. That wait matters: a caller that removes the watched
-// directory right after StopWatch otherwise races a live poll() on it.
+// One watch generation: the detached thread cannot be joined; `cancel` lets it
+// exit, `closed` lets StopWatch wait for real fd release - a caller removing
+// the directory right after StopWatch would otherwise race a live poll().
 struct WatchState {
     std::atomic<bool> cancel{false};
     std::atomic<bool> closed{false};
 };
 std::shared_ptr<WatchState> g_watchState;
 
-// How long StopWatch waits for a cancelled watcher to publish `closed`.
-// Derivation, identical on all three backends: the watcher wakes after at most
-// one wait-period, re-checks cancel, breaks, then closes its descriptor - so
-// the worst case is one period plus the close. Twice the period covers that
-// with margin, and 500ms is slack for a scheduler stall or a slow close.
+// StopWatch wait budget, same derivation on all three backends: worst case is
+// one wait-period (wake, re-check cancel, break) plus the descriptor close.
+// Twice the period covers that; 500ms is slack for a scheduler stall or slow close.
 constexpr auto kStopWaitBudget = std::chrono::milliseconds(2 * 500 + 500);
 } // namespace
 
 bool DirectoryWatch::StartWatch(const std::vector<std::string>& directories, const Callback& onChange) {
-    // Same contract as the Windows and macOS backends: reject an empty root
-    // list and a null callback up front. A null std::function is only fatal
-    // once an event arrives, and the event loop below invokes onChange
-    // unconditionally, so accepting it here turned a caller mistake into a
-    // std::bad_function_call abort on the watch thread.
+    // Same contract as Windows/macOS: reject empty roots and a null callback
+    // up front - a null std::function only aborts (std::bad_function_call)
+    // once an event arrives on the watch thread.
     if (directories.empty() || !onChange || g_watching.load())
         return false;
-    // The fd belongs to the watch thread, not to this call: StopWatch used to
-    // close the global while the detached thread could still be inside poll()
-    // on it, and a following StartWatch reused the same global name for a new
-    // fd. The thread closes its own descriptor once it observes its cancel flag.
+    // The fd belongs to the watch thread: StopWatch closing the global used to
+    // race a live poll() and let StartWatch reuse the name for a new fd. The
+    // thread closes its own descriptor once it observes its cancel flag.
     const int inotifyFd = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
     if (inotifyFd < 0)
         return false;
@@ -79,21 +72,19 @@ bool DirectoryWatch::StartWatch(const std::vector<std::string>& directories, con
     auto state = std::make_shared<WatchState>();
     g_watchState = state;
     g_watching.store(true);
-    // kMask is a const int initialised with a constant expression, so it is
-    // usable inside the lambda without capturing it; capturing it anyway trips
-    // clang-diagnostic-unnecessary-lambda-capture, which
-    // WarningsAsErrors: 'clang-diagnostic-*' promotes to an error.
+    // kMask is a const int initialised with a constant expression: usable in
+    // the lambda uncaptured. Capturing it trips
+    // clang-diagnostic-unnecessary-lambda-capture, promoted to an error by
+    // WarningsAsErrors: 'clang-diagnostic-*'.
     g_watchThread = std::thread([onChange, watchDescriptors, inotifyFd, state]() mutable {
         char buffer[4096] __attribute__((aligned(__alignof__(struct inotify_event))));
         struct pollfd pfd = {inotifyFd, POLLIN, 0};
 
         while (!state->cancel.load()) {
             int pollRet = poll(&pfd, 1, 500);
-            // Re-check after the wait: an event already queued when StopWatch
-            // ran wakes poll() and would otherwise be dispatched to a callback
-            // whose captures the caller has already torn down. StopWatch waits
-            // for `closed`, but that only guarantees the thread is gone - not
-            // that it stays silent up to the moment it notices.
+            // Re-check after the wait: an event queued before StopWatch would
+            // otherwise dispatch to a callback whose captures the caller has
+            // already torn down.
             if (state->cancel.load()) {
                 break;
             }
@@ -111,8 +102,8 @@ bool DirectoryWatch::StartWatch(const std::vector<std::string>& directories, con
                             std::string fullPath = it->second + "/" + std::string(event->name);
                             bool isDir = (event->mask & IN_ISDIR) != 0;
                             if (isDir && (event->mask & (IN_CREATE | IN_MOVED_TO))) {
-                                // A new subdirectory: watch it (and anything already
-                                // inside) so nested scripts hot-reload from now on.
+                                // New subdirectory: watch it (and its contents) so
+                                // nested scripts hot-reload from now on.
                                 int wd = inotify_add_watch(inotifyFd, fullPath.c_str(), kMask);
                                 if (wd >= 0)
                                     watchDescriptors[wd] = fullPath;
@@ -132,12 +123,11 @@ bool DirectoryWatch::StartWatch(const std::vector<std::string>& directories, con
                 }
             }
         }
-        // The thread owns the descriptor and closes it here, after it has left
-        // poll(). StopWatch no longer touches it, so a re-arm cannot race a
-        // close against a live poll() or reuse the number for a new fd.
+        // The thread owns the descriptor and closes it after leaving poll():
+        // a re-arm cannot race a close against a live poll() or reuse the fd
+        // number for a new fd.
         close(inotifyFd);
-        // Publish only after the descriptor is released, so a waiter that
-        // proceeds on this flag knows nothing is still polling it.
+        // Publish only after the descriptor is released.
         state->closed.store(true);
     });
     g_watchThread.detach();
@@ -149,10 +139,9 @@ void DirectoryWatch::StopWatch() {
     if (!g_watching.load())
         return;
     g_watching.store(false);
-    // Signal this generation only. The thread is detached and may still be
-    // inside poll() for up to 500ms, so it checks its own flag rather than the
-    // shared g_watching: a StartWatch between the clear and its next read would
-    // otherwise set it true again and leave two watchers running.
+    // Signal this generation only: the detached thread may sit in poll() up to
+    // 500ms and must check its own flag, not shared g_watching - a StartWatch
+    // in between would set it true again and leave two watchers running.
     std::shared_ptr<WatchState> state = g_watchState;
     if (!state) {
         return;

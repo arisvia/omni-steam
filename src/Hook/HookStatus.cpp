@@ -19,8 +19,7 @@ std::atomic<uint64_t> g_ownershipMatched{0};
 std::atomic<uint64_t> g_packetObserved{0};
 std::atomic<uint64_t> g_packetMatched{0};
 
-// The Manager may poll the status file from several threads; a torn read would
-// only ever misreport a counter by one, which no gate depends on.
+// Relaxed: a torn read only misreports a counter by one; no gate depends on it.
 void Bump(std::atomic<uint64_t>& observed, std::atomic<uint64_t>& matched, bool coherent) {
     observed.fetch_add(1, std::memory_order_relaxed);
     if (coherent)
@@ -48,9 +47,8 @@ LayoutProbes SnapshotLayoutProbes() {
 
 namespace {
 
-// The Manager historically consumed "ConfigStore_GetBinary" while the hook
-// registry records the attach-site name "ConfigStoreGetBinary"; keep the
-// published key stable across the rename.
+// Manager consumes "ConfigStore_GetBinary"; the registry records the attach-site
+// name "ConfigStoreGetBinary". Keep the published key stable.
 std::string PublishedHookKey(const std::string& name) {
     if (name == "ConfigStoreGetBinary")
         return "ConfigStore_GetBinary";
@@ -66,8 +64,6 @@ std::string BuildCoreStatusJson(uint32_t pid, const std::string& version, const 
                                 const LayoutProbes& layout) {
     // std::map keeps the document deterministic regardless of registry order.
     std::map<std::string, bool> hookMap;
-    // Legacy keys must exist even when the hook was never attempted so older
-    // Manager builds never read a missing field as an error.
     hookMap["CheckAppOwnership"] = false;
     hookMap["ConfigStore_GetBinary"] = false;
     hookMap["IPCProcessMessage"] = false;

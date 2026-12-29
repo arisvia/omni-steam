@@ -37,8 +37,6 @@ void ParseProtoHeader(const uint8_t* pHdr, uint32_t cbHdr, uint64_t& jobidSource
     jobidTarget = 0;
     targetJobName.clear();
 
-    // Best-effort like the historical loop: a truncated tail keeps whatever
-    // fields were already decoded (jobids default to 0, routing then misses).
     ProtoFields::Walker walker(pHdr, cbHdr);
     ProtoFields::FieldSpan f;
     while (walker.Next(f)) {

@@ -106,9 +106,8 @@ struct InterfaceCallHeader {
     uint32_t argc;
 };
 
-// Single source of truth for the Denuvo SteamID spoof gate.
-// GetSteamID is the only IClientUser method with zero arguments, so an
-// IClientUser InterfaceCall with argc == 0 is the only safe rewrite target.
+// Denuvo SteamID spoof gate: GetSteamID is the only zero-argument IClientUser
+// method, so argc == 0 is the only safe rewrite target.
 inline bool IsCandidateGetSteamIDCall(const InterfaceCallHeader& header) {
     return header.interfaceID == EIPCInterface::IClientUser && header.argc == 0;
 }

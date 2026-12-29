@@ -25,10 +25,9 @@ namespace Manager {
 namespace {
 
 #if !defined(OMNI_PLATFORM_WINDOWS)
-// Double-fork + setsid so the long-lived Manager never becomes the parent of
-// the Steam process tree (no zombies, no SIGHUP propagation on Manager exit).
-// The environment variable is prepended to any existing value so other
-// preloads (e.g. MangoHud, SteamRT shims) keep working.
+// Double-fork + setsid: the Manager must never parent the Steam process tree
+// (no zombies, no SIGHUP propagation on exit). The env var is prepended to any
+// existing value so other preloads (MangoHud, SteamRT shims) keep working.
 bool SpawnDetachedWithPreload(const char* envName, const std::string& libPath, const std::string& exePath,
                               bool searchPath) {
     std::string value = libPath;

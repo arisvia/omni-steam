@@ -1,8 +1,6 @@
-// PE export-table enumeration (Windows).
-//
-// steamclient64.dll exports only a handful of C entry points today, so this
-// backend rarely resolves hook targets by itself - it exists for symmetry and
-// to pick up any future Valve exports without code changes.
+// PE export enumeration (Windows). steamclient64.dll exports few C entry points,
+// so this rarely resolves targets alone; it picks up future Valve exports without
+// code changes.
 
 #include "SymbolTable.h"
 

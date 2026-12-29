@@ -85,8 +85,8 @@ std::string MakeHttpResponse(int statusCode, const std::string& contentType, con
 
 bool ParseUint32Safe(const std::string& text, uint32_t& out) {
     // Strict all-digits parse: std::stoul accepted signs/whitespace and its
-    // overflow behaviour differed between 32-bit and 64-bit unsigned long
-    // ("-1" passed on Windows, failed on Linux). IDs are never negative.
+    // overflow behaviour differed by platform ("-1" passed on Windows, failed
+    // on Linux). IDs are never negative.
     if (text.empty() || text.size() > 10)
         return false;
     uint64_t value = 0;
@@ -101,10 +101,9 @@ bool ParseUint32Safe(const std::string& text, uint32_t& out) {
     return true;
 }
 
-// Raw value of a "?key=value" query parameter (first occurrence, URL-encoded
-// as received; callers decode). "" when absent. Stops at '&', space or CRLF.
-// Scoped to the request line: searching the whole request let a Referer or
-// Cookie header ("...?q=evil") shadow the real query string.
+// Raw "?key=value" value (first occurrence, URL-encoded as received; callers
+// decode). "" when absent. Scoped to the request line: a whole-request search
+// let a Referer/Cookie header ("...?q=evil") shadow the real query string.
 std::string GetQueryParam(const std::string& request, const std::string& key) {
     const size_t lineEnd = request.find_first_of("\r\n");
     const std::string requestLine = request.substr(0, lineEnd == std::string::npos ? request.size() : lineEnd);
@@ -135,16 +134,15 @@ uint32_t GetQueryParamUint32(const std::string& request, const std::string& key)
     return value;
 }
 
-// Request body (everything past the header/body CRLF separator). "" when the
-// separator is absent, matching every historical handler's guard.
+// Request body (past the header/body CRLF separator); "" when absent, matching
+// every historical handler's guard.
 std::string GetRequestBody(const std::string& request) {
     const size_t bodyPos = request.find("\r\n\r\n");
     return bodyPos == std::string::npos ? "" : request.substr(bodyPos + 4);
 }
 
-// Prefix route match with a path boundary: "GET /api/status" must not also
-// match "/api/statusfoo". The next character after the route must end the
-// path (space, '?', or end of request line).
+// Prefix match with a path boundary: "/api/status" must not match
+// "/api/statusfoo" - the next char must be space, '?' or end of request line.
 bool RouteIs(const std::string& request, const char* methodAndPath) {
     const size_t len = std::strlen(methodAndPath);
     if (request.compare(0, len, methodAndPath) != 0)
@@ -386,8 +384,8 @@ std::string ApiRouter::HandleRequest(const std::string& request) {
                         << OmniPlatform::Encoding::EscapeJson(coreStatus.anchors[i].second) << "\"";
         }
         // Layout probes pass through as numbers: tools/smoke_status.py gates
-        // them the same way through /api/status as through the raw file, so a
-        // missing key means "never observed" and must not serialize as "0/0 ok".
+        // them identically via /api/status and the raw file - a missing key
+        // means "never observed", not "0/0 ok".
         std::ostringstream layoutJson;
         for (size_t i = 0; i < coreStatus.layout.size(); ++i) {
             if (i != 0)
@@ -712,9 +710,9 @@ std::string ApiRouter::HandleRequest(const std::string& request) {
         if (webdav.serverUrl.empty()) {
             webdav = WebDavConfigFromStore();
         } else if (webdav.password.empty() || webdav.password == kKeepPasswordMarker) {
-            // "Saved password, left blank" must test with the stored credential,
-            // mirroring the config-save __OMNI_KEEP__ contract; otherwise the
-            // dashboard's Test button always fails for password-protected servers.
+            // "Saved password, left blank" must test with the stored credential
+            // (config-save __OMNI_KEEP__ contract), or the dashboard's Test
+            // button always fails for password-protected servers.
             const auto stored = WebDavConfigFromStore();
             if (webdav.serverUrl == stored.serverUrl) {
                 if (webdav.password.empty() || webdav.password == kKeepPasswordMarker)
@@ -789,7 +787,7 @@ std::string ApiRouter::HandleRequest(const std::string& request) {
     }
     // 15b. /api/autostart - "start daemon at login" registration.
     // The OS entry is the source of truth (HKCU Run / XDG autostart); no
-    // config-file mirror exists, so deleting the entry by hand is honored.
+    // config mirror, so deleting the entry by hand is honored.
     if (RouteIs(request, "GET /api/autostart")) {
         std::ostringstream json;
         json << "{\"enabled\":" << (Autostart::IsEnabled() ? "true" : "false") << "}";

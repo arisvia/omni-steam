@@ -40,8 +40,7 @@ std::string GetTargetModuleName() {
 #endif
 }
 
-// steamui is a separate module with its own hash and RVA namespace; the
-// loader must consume signature documents keyed to EACH loaded module.
+// steamui has its own hash/RVA namespace; signature documents are keyed per loaded module.
 std::string GetUiModuleName() {
 #if defined(OMNI_PLATFORM_WINDOWS)
     return "steamui.dll";
@@ -69,9 +68,8 @@ LoadedModule ResolveModule(const std::string& name) {
     return m;
 }
 
-// Fat Mach-O dylibs carry one RVA namespace per slice. The loaded slice's
-// architecture decides which field applies: mach_header_64 at the module
-// base, magic 0xFEEDFACF, cputype at +4 (CPU_TYPE_ARM64 = 0x0100000C).
+// Fat Mach-O: one RVA namespace per slice. mach_header_64 at module base:
+// magic 0xFEEDFACF, cputype at +4 (CPU_TYPE_ARM64 = 0x0100000C).
 bool LoadedSliceIsArm64(uintptr_t moduleBase) {
 #if defined(OMNI_PLATFORM_MACOS)
     if (moduleBase == 0)
@@ -99,19 +97,15 @@ std::string NormalizeFunctionName(const std::string& name) {
     if (name == "BGetCallback" || name == "GetCallback") {
         return "BGetCallback";
     }
-    // CUserAppInfo::GetAppDataFromAppInfo has a different calling convention:
-    // (this, appId, appInfoKey, bool*) rather than GetOrAddAppData's boolean
-    // third argument. Never alias an old signature to this hook: the client
-    // dereferences the truncated bool as a string pointer and crashes.
+    // Never alias GetAppDataFromAppInfo to GetOrAddAppData: calling conventions differ
+    // ((this, appId, appInfoKey, bool*) vs boolean third arg); the client dereferences
+    // the truncated bool as a string pointer and crashes.
     return name;
 }
 
-// Expected-target manifest. Entries double as the resolution wish list that
-// drives cache completeness, remote top-up, RVA-cache module attribution and
-// export-module selection. Byte patterns are a legacy fallback only: RVAs for
-// every client build come from the hash-keyed TOMLs on the data branch, so
-// Steam client updates never touch this list - maintain it only when the hook
-// surface itself changes (new/removed/renamed hooks).
+// Expected-target manifest: drives cache completeness, remote top-up, RVA-cache
+// attribution and export-module selection. RVAs come from hash-keyed TOMLs, so
+// maintain this list only when the hook surface changes, not on client updates.
 void RegisterCoreSignatures() {
     const std::string client = GetTargetModuleName();
     const std::string ui = GetUiModuleName();
@@ -120,23 +114,20 @@ void RegisterCoreSignatures() {
     RegisterPattern("GetPackageInfo", client, "", 0);
     RegisterPattern("MarkLicenseAsChanged", client, "", 0);
     RegisterPattern("ProcessPendingLicenseUpdates", client, "", 0);
-    // CUtlMemoryGrow is deliberately NOT listed: derive defers it and the
-    // Package 0 growth path has a malloc fallback. Listing it would keep the
-    // completeness predicate permanently false (remote fetch every launch).
+    // CUtlMemoryGrow deliberately absent: derive defers it, Package 0 growth has a
+    // malloc fallback; listing it would keep completeness false (remote fetch every launch).
     RegisterPattern("BBuildAndAsyncSendFrame", client, "", 0);
     RegisterPattern("RecvPkt", client, "", 0);
     RegisterPattern("OptedInMask", client, "", 0);
     RegisterPattern("SpawnProcess", client, "", 0);
-    // CAppInfoCache::GetOrAddAppData - lets the license update pipeline skip
-    // injected ids whose appinfo can never resolve (PICS token denials).
+    // Lets the license pipeline skip injected ids whose appinfo can never resolve (PICS denials).
     RegisterPattern("GetOrAddAppData", client, "", 0);
     RegisterPattern("IPCProcessMessage", client, "", 0);
     RegisterPattern("FillInAppOverview", ui, "", 0);
 #if defined(OMNI_PLATFORM_WINDOWS)
-    // SOLE resolution mechanism for the send-frame hook on Windows: MSVC puts
-    // the qualified VProf literal in a pointer table, so string-xref derive
-    // cannot publish it in the TOML. Keep this one byte pattern until derive
-    // gains a pointer-table xref layer (ROADMAP §2.9).
+    // Sole Windows resolution for the send-frame hook: MSVC puts the VProf literal in
+    // a pointer table, so string-xref derive cannot publish it. Keep until derive gains
+    // a pointer-table xref layer (ROADMAP §2.9).
     RegisterPattern("BBuildAndAsyncSendFrame", client, "48 8B C4 55 48 8D 68 A1 48 81 EC C0 00 00 00 48 89 70 18", 0);
 #endif
 }
@@ -144,15 +135,10 @@ std::string GetCacheDirectory() {
     return OmniPlatform::Paths::GetCacheDirectory();
 }
 
-// Per-entry module lookup: an RVA is only meaningful against the base of the
-// module that owns the function. FillInAppOverview lives in steamui.dll while
-// the cache was historically keyed to steamclient64.dll - mixing the two
-// produced wild hook addresses after a cache hit.
-//
-// The load base must come from BinaryParser, not from the DynamicLibrary
-// handle: on Windows GetModuleHandle doubles as the base address, but on
-// Linux/macOS GetLoadedModule returns an opaque dlopen/dyld handle. Rebasing
-// harvested RVAs onto that handle produced wild hook addresses on POSIX.
+// RVA must be rebased on the OWNING module's base (FillInAppOverview lives in
+// steamui, not steamclient). Use BinaryParser, not the DynamicLibrary handle:
+// on POSIX GetLoadedModule returns an opaque dlopen/dyld handle, not a base -
+// rebasing onto it produced wild hook addresses.
 uintptr_t ModuleBaseFor(const std::string& moduleName) {
     return OmniPlatform::BinaryParser::GetModuleBase(moduleName);
 }
@@ -161,9 +147,8 @@ std::string CachePathFor(const LoadedModule& client, const LoadedModule& ui) {
     if (client.hash.empty()) {
         return "";
     }
-    // The cache must invalidate when EITHER module changes: steamui updates
-    // independently of steamclient. Keep the legacy single-hash name when no
-    // UI module is present.
+    // Invalidate when EITHER module changes (steamui updates independently); keep the
+    // legacy single-hash name when no UI module is present.
     std::string key = client.hash;
     if (!ui.hash.empty()) {
         const std::string combined = client.hash + "|" + ui.hash;
@@ -180,8 +165,7 @@ std::string CurrentCachePath() {
 //   Magic(4) + Version(4) + EntryCount(4)
 //   Entry := NameLen(2) + Name + ModuleLen(2) + ModuleName + RVA(8)
 constexpr uint32_t kPatternCacheMagic = 0x50544348; // "PTCH"
-// v2 may contain the unsafe GetAppDataFromAppInfo -> GetOrAddAppData alias.
-// Invalidate the complete cache instead of partially trusting a mixed pair.
+// v2 may carry the unsafe GetAppDataFromAppInfo alias; invalidate wholesale, never partially trust.
 constexpr uint32_t kPatternCacheVersion = 3;
 
 bool LoadRvaCache(const std::string& cachePath) {
@@ -230,9 +214,8 @@ bool LoadRvaCache(const std::string& cachePath) {
             return false;
         }
 
-        // Resolve against the OWNING module's base. A not-yet-loaded module
-        // (steamui.dll during early init) stays unresolved for the lazy path
-        // instead of being rebased onto the wrong module.
+        // Rebase on the owning module; a not-yet-loaded module (steamui during early
+        // init) stays unresolved for the lazy path rather than rebased wrongly.
         uintptr_t entryBase = ModuleBaseFor(moduleName);
         if (entryBase == 0) {
             continue;
@@ -267,9 +250,8 @@ void SaveRvaCache(const std::string& cachePath) {
         if (base == 0 || addr < base) {
             continue;
         }
-        // The address must land inside the owning module's text span; a
-        // cross-module address (steamui entry applied at the wrong base)
-        // would otherwise persist as a plausible-looking pseudo-RVA.
+        // Address must land inside the owning module's text span, else a cross-module
+        // address persists as a plausible-looking pseudo-RVA.
         uintptr_t textStart = 0;
         size_t textSize = 0;
         if (OmniPlatform::BinaryParser::GetModuleTextSection(itPat->second.moduleName, textStart, textSize) &&
@@ -312,10 +294,8 @@ void SaveRvaCache(const std::string& cachePath) {
     spdlog::info("PatternLoader: Saved {} function RVAs to cache {}", count, cachePath);
 }
 
-// toml++ exposes a dual API: with exceptions enabled parse() returns a plain
-// table, with them disabled it returns a parse_result wrapper carrying
-// success state. Normalize both behind std::optional so call sites never
-// depend on the build's exception mode.
+// toml++ dual API: parse() returns a table with exceptions, a parse_result wrapper
+// without. Normalize behind std::optional so call sites ignore the exception mode.
 std::optional<toml::table> ParseTomlDocument(const std::string& source, bool fromFile) {
 #if TOML_EXCEPTIONS
     try {
@@ -331,15 +311,12 @@ std::optional<toml::table> ParseTomlDocument(const std::string& source, bool fro
 #endif
 }
 
-// Reads one RVA value out of a signature node. harvest_signatures.py and
-// derive_signatures.py emit inline tables (`name = { rva = "0x..", source = .. }`),
-// while hand-written or legacy documents may use a bare string/integer scalar;
-// accept both so a schema drift can never silently drop every entry again.
+// Harvest/derive emit inline tables ({ rva = "0x..", source = .. }); legacy docs use
+// bare scalars. Accept both so schema drift never silently drops every entry.
 uint64_t ParseRvaNode(const toml::node& node, bool arm64) {
     const toml::node* valueNode = &node;
     if (auto* table = node.as_table()) {
-        // Fat Mach-O documents carry rva (x86_64) plus rva_arm64. Select by
-        // loaded slice; a missing architecture field fails closed (0).
+        // Fat Mach-O: rva (x86_64) + rva_arm64; select by loaded slice, missing field fails closed (0).
         valueNode = table->get(arm64 ? "rva_arm64" : "rva");
         if (!valueNode)
             return 0;
@@ -357,13 +334,10 @@ uint64_t ParseRvaNode(const toml::node& node, bool arm64) {
     return 0;
 }
 
-// Applies a parsed signature document ([functions] table of name -> rva).
-// Entries for registered targets are filtered by module ownership: steamui
-// statically links the same WebSocket code and its TOML also publishes e.g.
-// BBuildAndAsyncSendFrame; applying that entry at the steamui base would
-// silently rebind the steamclient send-path hook to the wrong connection
-// object (and poison the RVA cache with a cross-module pseudo-RVA).
-// Unregistered names (schema probes, forward-compat entries) apply as before.
+// Registered targets are filtered by module ownership: steamui statically links the
+// same WebSocket code and publishes e.g. BBuildAndAsyncSendFrame too; applying it at
+// the steamui base would rebind the send-path hook to the wrong connection object and
+// poison the RVA cache. Unregistered names (schema probes) apply as before.
 size_t ApplyParsedSignatures(const toml::table& parsed, uintptr_t moduleBase, bool arm64,
                              const std::string& moduleName = "") {
     size_t applied = 0;
@@ -389,15 +363,13 @@ size_t ApplyParsedSignatures(const toml::table& parsed, uintptr_t moduleBase, bo
 
 bool DeclaresMatchingHash(const toml::table& parsed, const std::string& moduleHash) {
     if (moduleHash.empty())
-        return false; // fail-closed: never apply signatures when we could not
-                      // hash the loaded module (a wrong-address hook is worse
-                      // than a dormant one)
+        return false; // fail-closed: unhashable module -> no signatures; a wrong-address
+                      // hook is worse than a dormant one
     auto declaredHash = parsed["binary_sha256"].value<std::string>();
     return declaredHash && *declaredHash == moduleHash;
 }
 
-// Parse + hash-gate + apply for an in-memory TOML document. Callers inside
-// Initialize already hold g_patternMutex; the public wrapper takes the lock.
+// Callers inside Initialize already hold g_patternMutex; the public wrapper takes the lock.
 size_t ApplySignatureDocumentUnlocked(const std::string& tomlText, uintptr_t moduleBase, const std::string& moduleHash,
                                       bool arm64, const std::string& moduleName = "") {
     auto parsed = ParseTomlDocument(tomlText, false);
@@ -406,9 +378,8 @@ size_t ApplySignatureDocumentUnlocked(const std::string& tomlText, uintptr_t mod
     return ApplyParsedSignatures(*parsed, moduleBase, arm64, moduleName);
 }
 
-// Loads hash-keyed signature TOMLs produced by tools/harvest_signatures.py
-// (see .github/workflows/signature-harvest.yml). Each file declares the
-// SHA256 of the binary it was harvested from; only matching files apply.
+// Hash-keyed TOMLs from tools/harvest_signatures.py (.github/workflows/signature-harvest.yml);
+// each declares its binary's SHA256 and only matching files apply.
 void LoadExternalSignatures(const std::string& signaturesDir, uintptr_t moduleBase, const std::string& moduleHash,
                             bool arm64, const std::string& moduleName) {
     if (moduleBase == 0)
@@ -420,8 +391,7 @@ void LoadExternalSignatures(const std::string& signaturesDir, uintptr_t moduleBa
 
     size_t appliedFiles = 0;
     size_t appliedFunctions = 0;
-    // Deployed layout mirrors the repository/CDN (signatures/<platform>/<hash>.toml),
-    // so iteration must recurse into platform subdirectories.
+    // Layout mirrors repo/CDN (signatures/<platform>/<hash>.toml): recurse into platform dirs.
     for (const auto& entry : fs::recursive_directory_iterator(signaturesDir, ec)) {
         if (!entry.is_regular_file() || entry.path().extension() != ".toml")
             continue;
@@ -455,9 +425,8 @@ std::string GetSignaturePlatformDir() {
 #endif
 }
 
-// Runtime remote fallback: fetches a fresh signature document from the CDN
-// mirrors when local sources cannot resolve every registered target. This is
-// what makes Windows pattern breakage self-healing across Steam updates.
+// Remote fallback when local sources cannot resolve every target: the self-healing
+// layer for Windows pattern breakage across Steam updates.
 void FetchRemoteSignatures(const std::string& moduleHash, uintptr_t moduleBase, bool arm64,
                            const std::string& moduleName) {
     if (moduleHash.empty() || moduleBase == 0)
@@ -486,8 +455,7 @@ void FetchRemoteSignatures(const std::string& moduleHash, uintptr_t moduleBase, 
     }
 }
 
-// Runtime symbol-table targets. Keep these aliases in sync with
-// tools/harvest_signatures.py (TARGETS), which uses the same matching rules.
+// Keep aliases in sync with tools/harvest_signatures.py (TARGETS), same matching rules.
 struct SymbolTarget {
     const char* canonical;
     std::vector<const char*> aliases;
@@ -507,10 +475,8 @@ const SymbolTarget kSymbolTargets[] = {
     {"FillInAppOverview", {"fillinappoverview"}},
 };
 
-// Resolves hook targets directly from the target module's own symbol data -
-// the zero-maintenance path for Linux/macOS clients that retain symbols.
-// Ambiguous matches (same alias hitting several distinct RVAs) are skipped so
-// we never hook a wrong function.
+// Zero-maintenance path for Linux/macOS clients that retain symbols. Ambiguous matches
+// (alias hitting several distinct RVAs) are skipped so we never hook a wrong function.
 void ResolveViaSymbolTable(const std::string& moduleName, uintptr_t moduleBase) {
     struct MatchState {
         uint64_t rva = 0;
@@ -554,13 +520,10 @@ void ResolveViaSymbolTable(const std::string& moduleName, uintptr_t moduleBase) 
 
 } // namespace
 
-// True when every registered pattern target already has a resolved address.
-// Used to decide whether a cache hit or a signature top-up is sufficient, or
-// whether the symbol-table / scan / remote stages still need to run.
+// True when every registered target is resolved; gates the symbol-table/scan/remote stages.
 bool AllRegisteredTargetsResolved() {
     for (const auto& [name, entry] : g_patterns) {
-        // Targets whose module is not loaded (e.g. steamui on a headless
-        // Linux host) are optional, not incomplete.
+        // Unloaded modules (e.g. steamui on headless Linux) are optional, not incomplete.
         if (ModuleBaseFor(entry.moduleName) == 0) {
             continue;
         }
@@ -587,9 +550,8 @@ void Initialize(const std::string& /*unused*/) {
     LoadedModule client = ResolveModule(GetTargetModuleName());
     LoadedModule ui = ResolveModule(GetUiModuleName());
     if (client.hash.empty()) {
-        // Module missing OR Sha256File failed (locked/inaccessible binary).
-        // Without a hash we cannot key the RVA cache nor validate external
-        // signatures, and a wrong-address hook is worse than a dormant one.
+        // No hash (module missing or Sha256File failed): cannot key the RVA cache or
+        // validate signatures; a wrong-address hook is worse than a dormant one.
         spdlog::warn("PatternLoader: Target module {} not hashable, falling back to on-demand pattern scan",
                      client.name);
         return;
@@ -600,12 +562,11 @@ void Initialize(const std::string& /*unused*/) {
 
     std::string cacheFile = CachePathFor(client, ui);
 
-    // 1. Check if we already have cached RVAs for this exact binary pair
+    // 1. Cached RVAs for this exact binary pair
     if (LoadRvaCache(cacheFile)) {
         spdlog::info("PatternLoader: Hash {} matched, all RVAs loaded from local cache in 0.01ms (Zero Scan)",
                      client.hash);
-        // A cache written before a signature drop can lack entries the shipped
-        // TOMLs now carry for the same hash; top those up without rescanning.
+        // Older caches may lack entries the shipped TOMLs now carry; top up without rescanning.
         LoadExternalSignatures(GetCacheDirectory() + "/signatures", client.base, client.hash, clientArm64, client.name);
         LoadExternalSignatures("signatures", client.base, client.hash, clientArm64, client.name);
         if (hasUi) {
@@ -618,8 +579,7 @@ void Initialize(const std::string& /*unused*/) {
         spdlog::info("PatternLoader: cache incomplete for {}, continuing resolution", client.hash);
     }
 
-    // 2. Merge harvested signature TOMLs shipped with the deployment,
-    //    keyed to each module's own hash and applied at its own base.
+    // 2. Shipped signature TOMLs, keyed to each module's hash, applied at its base.
     LoadExternalSignatures(GetCacheDirectory() + "/signatures", client.base, client.hash, clientArm64, client.name);
     LoadExternalSignatures("signatures", client.base, client.hash, clientArm64, client.name);
     if (hasUi) {
@@ -627,16 +587,14 @@ void Initialize(const std::string& /*unused*/) {
         LoadExternalSignatures("signatures", ui.base, ui.hash, uiArm64, ui.name);
     }
 
-    // 3. Resolve remaining targets from each module's own symbol table
-    //    (zero-maintenance path; adapts to any client update automatically)
+    // 3. Remaining targets from each module's symbol table (zero-maintenance).
     ResolveViaSymbolTable(client.name, client.base);
     if (hasUi) {
         ResolveViaSymbolTable(ui.name, ui.base);
     }
 
-    // 4. One-time dynamic pattern scan for whatever is still unresolved.
-    //    Runs BEFORE any network access: on a healthy client this resolves
-    //    everything locally and no HTTP request is ever issued.
+    // 4. Pattern scan for the rest, BEFORE any network access: a healthy client
+    //    resolves everything locally and never issues an HTTP request.
     spdlog::info("PatternLoader: Binary hash changed or new version detected ({}), performing initial pattern scan...",
                  client.hash);
     for (const auto& [name, entry] : g_patterns) {
@@ -655,10 +613,8 @@ void Initialize(const std::string& /*unused*/) {
         }
     }
 
-    // 5. Ask the remote signature database only when a registered target in
-    //    a LOADED module is still unresolved (e.g. a client update broke the
-    //    local data). A size comparison would never fire on POSIX, where the
-    //    manifest used to be empty, disabling the self-healing layer there.
+    // 5. Remote DB only when a target in a LOADED module is still unresolved; a size
+    //    comparison would never fire on POSIX (empty manifest), disabling self-healing.
     if (!AllRegisteredTargetsResolved()) {
         FetchRemoteSignatures(client.hash, client.base, clientArm64, client.name);
         if (hasUi) {
@@ -666,7 +622,7 @@ void Initialize(const std::string& /*unused*/) {
         }
     }
 
-    // 6. Save resolved RVAs to local cache for instant future launches
+    // 6. Cache resolved RVAs for instant future launches
     SaveRvaCache(cacheFile);
 }
 
@@ -686,9 +642,8 @@ uintptr_t GetFunctionAddress(const std::string& functionName) {
         return itAddr->second;
     }
 
-    // Check if the symbol is directly exported by the OWNING module: the
-    // pattern entry names it (FillInAppOverview lives in steamui, not
-    // steamclient); fall back to the primary client module otherwise.
+    // Try a direct export from the OWNING module (FillInAppOverview lives in steamui,
+    // not steamclient); fall back to the primary client module.
     auto itPat = g_patterns.find(normalized);
     std::string exportModule = itPat != g_patterns.end() ? itPat->second.moduleName : GetTargetModuleName();
     auto hModule = OmniPlatform::DynamicLibrary::GetLoadedModule(exportModule);

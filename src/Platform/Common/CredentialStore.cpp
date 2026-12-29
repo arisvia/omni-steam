@@ -9,9 +9,8 @@ namespace fs = std::filesystem;
 
 namespace OmniPlatform {
 
-// File-backed ticket storage shared by Linux (XDG) and macOS (Application
-// Support); each platform only provides GetStoragePath(). Windows uses the
-// registry backend in WindowsUtils.cpp instead.
+// File-backed ticket storage for Linux (XDG) / macOS (Application Support);
+// each platform provides GetStoragePath(). Windows uses the registry instead.
 bool CredentialStore::WriteTicket(uint32_t appId, const std::string& ticketName, const std::string& hexValue) {
     try {
         std::string dir = GetStoragePath() + "/" + std::to_string(appId);

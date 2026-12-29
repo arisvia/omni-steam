@@ -40,11 +40,8 @@ constexpr uint32_t kMaxBodySize = 65536;
 constexpr uint32_t kMaxHdrSize = 1024;
 constexpr uint32_t kMaxPacketSize = 8 + kMaxHdrSize + kMaxBodySize;
 
-// How long RecvPkt may block waiting for the upstream request-code lookup.
-// Steam re-issues GetManifestRequestCode roughly every 45s when it fails, and
-// successful lookups land in ManifestClient's persistent cache, so a short
-// bound avoids stalling the CM receive path while guaranteeing convergence on
-// the next attempt.
+// Steam retries GetManifestRequestCode ~every 45s; successes land in ManifestClient's
+// persistent cache, so a short bound avoids stalling the CM receive path yet converges.
 constexpr auto kManifestRecvWait = std::chrono::milliseconds(2500);
 
 // ---- RichPresence forward declarations (bodies live further down) --------
@@ -58,19 +55,15 @@ void TryDeliverCloud(void* pThis, CNetPacket* pPacket);
 void TryDeliverStats(void* pThis, CNetPacket* pPacket);
 struct CNetPacket {
     void* m_pVTable;
-    // Current client generation inserts a qword between the vtable and the
-    // payload pointer: the wire-envelope getter (steamclient64 253e0a11,
-    // 0x5D250A0-relative helper) reads payload at +0x10 and length at +0x18.
-    // Keeping the stale +0x08 offset made m_pubData read a 0xFFFFFFFF
-    // sentinel and faulted UnpackRaw (crash dump evidence).
+    // Client inserts a qword after the vtable: the wire-envelope getter (steamclient64
+    // 253e0a11, helper at 0x5D250A0) reads payload +0x10, length +0x18. The stale +0x08
+    // read a 0xFFFFFFFF sentinel and faulted UnpackRaw.
     uint64_t m_reserved8;
     uint8_t* m_pubData;
     uint32_t m_cubData;
 };
-// Our side of the anchor: this must stay the (payload, length) pair the client
-// uses at +0x10/+0x18. The other half of the proof is live - the RecvPkt layout
-// probe cross-checks the two fields against each other on every real packet and
-// publishes the counters in core_status.json ("layout" -> "packet").
+// Must stay the (payload, length) pair at +0x10/+0x18. The RecvPkt layout probe
+// cross-checks them per packet; counters live in core_status.json ("layout" -> "packet").
 static_assert(offsetof(CNetPacket, m_pubData) == 0x10, "CNetPacket::m_pubData offset drifted");
 static_assert(offsetof(CNetPacket, m_cubData) == 0x18, "CNetPacket::m_cubData offset drifted");
 
@@ -91,10 +84,8 @@ std::unordered_map<uint64_t, std::shared_future<uint64_t>> g_ManifestFutures;
 std::unordered_map<uint64_t, uint64_t> g_ManifestInstantCodes;
 std::mutex g_ManifestMutex;
 
-// manifestGid -> (code we injected, how many times we have injected it).
-// Steam re-issues GetManifestRequestCode when the CDN rejects the code it was
-// given, so a GID that keeps coming back means the code we handed over is not
-// being accepted - the only signal available on this side of the CDN.
+// manifestGid -> (injected code, injection count). A GID asking again means the CDN
+// rejected our code - the only rejection signal visible on this side of the CDN.
 struct InjectedCodeState {
     uint64_t code = 0;
     int attempts = 0;
@@ -102,14 +93,12 @@ struct InjectedCodeState {
 };
 std::unordered_map<uint64_t, InjectedCodeState> g_ManifestInjected;
 
-// Injections to tolerate before dropping a cached code. The first re-issue can
-// be a transient CDN or network failure, so one retry is not evidence; the
-// observed 401 case reached hundreds of attempts on a single stale code.
+// Tolerate a few re-issues (transient CDN/network failure) before dropping a cached
+// code; the observed 401 case retried a single stale code hundreds of times.
 constexpr int kManifestStaleAttempts = 3;
 constexpr auto kManifestStaleWindow = std::chrono::minutes(5);
 
-// Insertion order + TTL: Steam jobs that never receive a response (disconnect,
-// lost packet) would otherwise grow both maps without bound.
+// Insertion order + TTL: unanswered jobs (disconnect/lost packet) would grow both maps unbounded.
 std::deque<std::pair<uint64_t, std::chrono::steady_clock::time_point>> g_ManifestJobOrder;
 constexpr auto kManifestJobTtl = std::chrono::seconds(120);
 
@@ -122,15 +111,11 @@ void PruneStaleManifestJobs() {
         g_ManifestJobOrder.pop_front();
     }
 
-    // The per-GID state has no job to age it out, so drop entries that have
-    // gone quiet - a GID that succeeded simply stops asking, and its record
-    // would otherwise stay for the life of the process.
+    // Per-GID state has no job to age it out; drop quiet entries or they live forever.
     for (auto it = g_ManifestInjected.begin(); it != g_ManifestInjected.end();) {
         it = (now - it->second.last > kManifestStaleWindow) ? g_ManifestInjected.erase(it) : std::next(it);
     }
 }
-
-// jobid_source -> appid for in-flight Player.GetUserStats requests
 
 std::deque<std::vector<uint8_t>> g_LegacyKeyQueue;
 std::mutex g_LegacyKeyMutex;
@@ -140,21 +125,18 @@ std::mutex g_CloudMutex;
 std::deque<std::vector<uint8_t>> g_StatsResponseQueue;
 std::mutex g_StatsMutex;
 
-// Bounded producer side of the synthesized-response queues: drop the frame
-// when the consumer fell 64 frames behind rather than growing without bound.
+// Drop frames once the consumer falls 64 behind rather than growing unbounded.
 void PushBounded(std::deque<std::vector<uint8_t>>& queue, std::mutex& mutex, std::vector<uint8_t> frame) {
     std::lock_guard<std::mutex> lock(mutex);
     if (queue.size() < 64)
         queue.push_back(std::move(frame));
 }
 
-// Parsers live in NetPacketLogic (hook-free, unit-tested); pull them in
-// under the historical names so call sites below stay unchanged.
+// Parsers live in NetPacketLogic (hook-free, unit-tested); historical names kept for call sites.
 using NetPacketLogic::ParseManifestRequest;
 using NetPacketLogic::ParseProtoHeader;
 
-// Assembles a replacement frame into the packet pool. eMsg carries the
-// proto flag already; header bytes are preserved verbatim.
+// eMsg must already carry the proto flag; header bytes are copied verbatim.
 uint8_t* BuildPooledFrame(uint32_t eMsgWithFlag, const uint8_t* pHdr, uint32_t cbHdr,
                           const std::vector<uint8_t>& newBody, uint32_t* outSize) {
     size_t totalSize = sizeof(MsgHdr) + cbHdr + newBody.size();
@@ -175,9 +157,8 @@ uint8_t* BuildPooledFrame(uint32_t eMsgWithFlag, const uint8_t* pHdr, uint32_t c
 
 bool TryInjectRequestCode(uint64_t code, const uint8_t* pHdr, uint32_t cbHdr, const uint8_t* pBody, uint32_t cbBody,
                           CNetPacket* pPacket) {
-    // Append-only protobuf override: scalar fields parsed later win, so
-    // appending eresult / manifest_request_code preserves every original
-    // header and body field untouched.
+    // Append-only override: protobuf parsers take the last scalar value, so appending
+    // eresult / manifest_request_code leaves all original fields intact.
     std::vector<uint8_t> newHdr(pHdr, pHdr + cbHdr);
     newHdr.push_back(kProtoTagEresultVarint);
     ProtoFields::WriteVarint(newHdr, static_cast<uint64_t>(k_EResultOK));
@@ -236,9 +217,8 @@ void HandleGetUserStatsResponse(uint64_t jobId, const uint8_t* pHdr, uint32_t cb
     if (pruned) {
         cleanBody = std::move(*pruned);
     }
-    // NOTE: CPlayer_GetUserStats_Response carries no eresult field - the
-    // result lives in the CM proto header, patched below. Field 2 here is
-    // crc_stats and must be left untouched.
+    // No eresult in CPlayer_GetUserStats_Response: it lives in the CM proto header
+    // (patched below). Field 2 here is crc_stats - leave untouched.
 
     std::vector<uint8_t> newHdr(pHdr, pHdr + cbHdr);
     newHdr.push_back(kProtoTagEresultVarint);
@@ -346,11 +326,8 @@ HOOK_FUNC(BBuildAndAsyncSendFrame, bool, void* pObject, int eWebSocketOpCode, ui
 
                     uint64_t cached = ManifestClient::GetCachedRequestCode(manifestId);
 
-                    // A GID asking again for a code we already injected means
-                    // the CDN refused it. Drop the cached code once the
-                    // repeats are past what a transient failure explains, so
-                    // this request goes back upstream instead of replaying a
-                    // code the CDN has stopped accepting.
+                    // Repeated asks for an injected code mean the CDN refused it; past
+                    // the transient-failure threshold, re-query upstream instead.
                     if (cached != 0) {
                         bool stale = false;
                         {
@@ -400,8 +377,7 @@ HOOK_FUNC(BBuildAndAsyncSendFrame, bool, void* pObject, int eWebSocketOpCode, ui
                 if (appId != 0 && LuaConfig::Has(appId) && !isSchemaRequest) {
                     uint64_t donor = StatsClient::TryGetDonorSteamId(appId);
                     if (donor == 0) {
-                        // No donor cached yet: warm it up in the background for
-                        // the next request instead of stalling this thread.
+                        // No donor cached: warm in background for the next request, don't stall here.
                         StatsClient::PrefetchDonorSteamId(appId);
                     }
                     if (donor != 0) {
@@ -420,8 +396,7 @@ HOOK_FUNC(BBuildAndAsyncSendFrame, bool, void* pObject, int eWebSocketOpCode, ui
                                        : false;
                         }
                     } else {
-                        // Tier 3: no donor SteamID yet (offline / cache miss).
-                        // Answer locally with an empty k_EResultOK response.
+                        // Tier 3: no donor yet (offline/cache miss) - answer locally, empty k_EResultOK.
                         std::vector<uint8_t> respPkt =
                             StatsResponse::BuildServiceResponse(jobid_source, target_job_name);
                         PushBounded(g_StatsResponseQueue, g_StatsMutex, std::move(respPkt));
@@ -497,8 +472,7 @@ HOOK_FUNC(BBuildAndAsyncSendFrame, bool, void* pObject, int eWebSocketOpCode, ui
                 }
             }
         } else if (eMsg == k_EMsgClientPICSProductInfoRequest && cbBody > 0 && cubData <= kMaxPacketSize) {
-            // Inject configured access tokens into PICS product info requests so
-            // addtoken-protected depots resolve without "token required" failures.
+            // Inject access tokens so addtoken-protected depots resolve without "token required".
             std::vector<uint8_t> patchedBody;
             if (PicsTokenInjector::PatchProductInfoRequest(pBody, cbBody, patchedBody)) {
                 uint32_t newSize = 0;
@@ -513,8 +487,7 @@ HOOK_FUNC(BBuildAndAsyncSendFrame, bool, void* pObject, int eWebSocketOpCode, ui
         } else if ((eMsg == k_EMsgClientGamesPlayed || eMsg == k_EMsgClientGamesPlayedWithDataBlob ||
                     eMsg == k_EMsgClientRichPresenceUpload) &&
                    cbBody > 0 && cubData <= kMaxPacketSize) {
-            // Rich presence tracking: topmost game + KV capture feed the
-            // manufactured self-PersonaState injected on the receive path.
+            // Topmost game + KV capture feed the self-PersonaState injected on the receive path.
             TrackRPStateSend(pHdr, cbHdr, pBody, cbBody, eMsg);
         }
     }
@@ -565,9 +538,8 @@ void HandleManifestResponse(uint64_t jobid_target, CNetPacket* pPacket, const ui
 }
 
 // ---- ticket response injection (shared by eMsg 5527 / 858) ---------------
-// Field numbers per SteamKit: app_id=1(varint), eresult=2(int32),
-// ticket=3(length-delimited). Both handlers differ only in ticket source,
-// response eMsg and log label.
+// Field numbers per SteamKit: app_id=1(varint), eresult=2(int32), ticket=3(bytes).
+// Handlers differ only in ticket source, response eMsg and log label.
 void InjectTicketResponse(const uint8_t* pHdr, uint32_t cbHdr, const uint8_t* pBody, uint32_t cbBody,
                           CNetPacket* pPacket, uint32_t responseEMsg, const std::vector<uint8_t>& ticketBytes,
                           AppId_t appId, const char* label) {
@@ -611,14 +583,10 @@ void HandleEncryptedAppTicketResponse(const uint8_t* pHdr, uint32_t cbHdr, const
                          ticketBytes, appId, "EncryptedAppTicket");
 }
 
-// ---- Denuvo AppOwnershipTicket (eMsg 858) -------------------------------
-// Field numbers: app_id=1(varint), eresult=2(int32), ticket=3(bytes).
 // ---- RichPresence / PersonaState (eMsg 742/5410/7501/766) -----------------
-// Ported from upstream BetterSteamTools: tracks the topmost game in
-// ClientGamesPlayed, captures our own PersonaState pushes as templates, and
-// injects game_played_app_id + rich_presence KVs so the friends list shows
-// unlocked titles. All protobuf work uses the zero-dependency ProtoFields.
-// KV pairs come from NetPacketLogic (hook-free, unit-tested).
+// Ported from BetterSteamTools: track the topmost game, capture self PersonaState
+// pushes as templates, inject game_played_app_id + rich_presence KVs so friends
+// see the unlocked title.
 using RPKv = std::pair<std::string, std::string>;
 
 AppId_t g_RPPlayingAppId = 0;
@@ -649,11 +617,9 @@ void AppendKVField(std::vector<uint8_t>& friendMsg, uint32_t field, const std::s
     ProtoFields::AppendBytesField(friendMsg, field, kv);
 }
 
-// Rewrites the self Friend entry inside a PersonaState body for the given
-// appid (0 = clear). Returns the full patched PersonaState body.
-// Lock-free by contract: callers snapshot g_RPKvsByAppId under g_RPMutex (or
-// already hold it) and pass the KVs in. Locking here deadlocked the send
-// thread, which calls this from TrackRPStateSend while holding g_RPMutex.
+// Rewrites the self Friend entry; appid 0 = clear. Lock-free by contract: callers
+// pass KVs snapshotted under g_RPMutex - locking here deadlocked the send thread
+// (TrackRPStateSend calls this while already holding g_RPMutex).
 std::optional<std::vector<uint8_t>> PatchPersonaStateBody(const std::vector<uint8_t>& body, AppId_t appid,
                                                           const std::vector<RPKv>& kvs) {
     std::vector<uint8_t> out;
@@ -705,8 +671,7 @@ std::optional<std::vector<uint8_t>> PatchPersonaStateBody(const std::vector<uint
         statusFlags |= kPersonaStateFlagRichPresence;
     }
     if (haveStatusFlags || statusFlags != 0) {
-        // Prepend is not possible in append-only form; rebuild ensures ordering
-        // is irrelevant because protobuf fields are order-independent.
+        // Append-only rewrite: protobuf field order is irrelevant, so append at the end.
         ProtoFields::AppendVarintField(out, kPersonaFieldStatusFlags, statusFlags);
     }
     return out;
@@ -852,20 +817,17 @@ void HandleOwnershipTicketResponse(const uint8_t* pHdr, uint32_t cbHdr, const ui
 }
 
 HOOK_FUNC(RecvPkt, void*, void* pThis, CNetPacket* pPacket) {
-    // Layout-drift guard: a sane payload pointer is non-null, 4-byte aligned
-    // and below the canonical user/kernel split. If a future client update
-    // moves the fields again we pass the packet through untouched instead of
-    // faulting inside UnpackRaw (crash dump 2026-10-31: m_pubData sentinel).
+    // Layout-drift guard: sane payload pointer is non-null, 4-byte aligned, below the
+    // user/kernel split. On drift pass through untouched instead of faulting in UnpackRaw
+    // (crash dump 2026-10-31: m_pubData sentinel).
     const uintptr_t rawPtr = reinterpret_cast<uintptr_t>(pPacket ? pPacket->m_pubData : nullptr);
     if (!pPacket || !pPacket->m_pubData || (rawPtr & 0x3) != 0 || rawPtr >= 0x00007FFFFFFFFFFFull ||
         pPacket->m_cubData > (16u << 20)) {
         return oRecvPkt ? oRecvPkt(pThis, pPacket) : nullptr;
     }
 
-    // 1. Deliver pending synthesized Legacy CD-Key responses and manufactured
-    //    RichPresence self-PersonaState pushes by borrowing the incoming carrier
-    //    packet BEFORE inspecting or modifying it. This matches the upstream
-    //    carrier-borrowing pattern and ensures the carrier packet remains clean.
+    // 1. Deliver queued synthesized responses first, borrowing the carrier packet
+    //    before inspecting it so the carrier stays clean (upstream pattern).
     TryDeliverLegacyKey(pThis, pPacket);
     TryDeliverRPInject(pThis, pPacket);
     TryDeliverCloud(pThis, pPacket);
@@ -879,13 +841,10 @@ HOOK_FUNC(RecvPkt, void*, void* pThis, CNetPacket* pPacket) {
 
         const bool unpacked =
             NetPacketWire::UnpackRaw(pPacket->m_pubData, pPacket->m_cubData, eMsg, pHdr, cbHdr, pBody, cbBody);
-        // Layout probe for core_status.json / the smoke gate: m_pubData
-        // (+0x10) and m_cubData (+0x18) are correct exactly when a payload
-        // pointer read at one offset yields a message header whose declared
-        // header length fits inside the length read at the other, with the
-        // protobuf bit set and a plausible EMsg. Wrong offsets make that
-        // cross-check fail on every packet (the 2026-10-31 sentinel read was
-        // the same event, but as a crash instead of a counter).
+        // Layout probe (core_status.json / smoke gate): +0x10/+0x18 are correct iff the
+        // payload pointer yields a MsgHdr whose declared header length fits the length
+        // field, with proto bit set and plausible EMsg. Wrong offsets fail this
+        // cross-check on every packet.
         HookStatus::RecordPacketProbe(unpacked && eMsg < 100000u);
         if (unpacked) {
             if (eMsg == k_EMsgServiceMethodResponse) {
@@ -905,9 +864,8 @@ HOOK_FUNC(RecvPkt, void*, void* pThis, CNetPacket* pPacket) {
             } else if (eMsg == k_EMsgClientGetAppOwnershipTicketResponse) {
                 HandleOwnershipTicketResponse(pHdr, cbHdr, pBody, cbBody, pPacket);
             } else if (eMsg == k_EMsgClientSharedLibraryStopPlaying) {
-                // Family Sharing: another household member launched a shared
-                // title.  Neutralize the kick by replacing the payload with an
-                // empty body so the client never stops playing.
+                // Family Sharing kick (another member launched the shared title): empty
+                // the body so the client never stops playing.
                 if (cbBody > 0) {
                     uint32_t newSize = 0;
                     if (uint8_t* poolBuf = BuildPooledFrame(eMsg | kMsgHdrProtoFlag, pHdr, cbHdr, {}, &newSize)) {
@@ -932,11 +890,8 @@ HOOK_FUNC(RecvPkt, void*, void* pThis, CNetPacket* pPacket) {
     return ret;
 }
 
-// Deliver queued Legacy CD-Key responses by borrowing the carrier packet for one
-// oRecvPkt call each, then restoring the original carrier packet buffers.
-// Drains a synthesized-response queue by borrowing the carrier packet for one
-// oRecvPkt call per entry, then restoring the carrier's own buffers. Shared by
-// the LegacyKey / cloud / stats paths, which differ only in their queue.
+// Drain a synthesized-response queue: borrow the carrier for one oRecvPkt call per
+// entry, then restore its buffers. Shared by the LegacyKey / cloud / stats paths.
 void TryDeliverQueue(void* pThis, CNetPacket* pPacket, std::deque<std::vector<uint8_t>>& queue, std::mutex& mutex,
                      const char* label) {
     if (!pPacket || !pPacket->m_pubData)
@@ -985,9 +940,8 @@ void TryDeliverStats(void* pThis, CNetPacket* pPacket) {
     TryDeliverQueue(pThis, pPacket, g_StatsResponseQueue, g_StatsMutex, "Stats");
 }
 
-// Defined after the RecvPkt hook so the oRecvPkt trampoline exists. Borrowing
-// the carrier's data pointer for exactly one original call keeps the packet
-// pipeline consistent (upstream RichPresence TryInject pattern).
+// Borrow the carrier's data pointer for exactly one original oRecvPkt call to keep
+// the packet pipeline consistent (upstream RichPresence TryInject pattern).
 void TryDeliverRPInject(void* pThis, CNetPacket* pPacket) {
     std::vector<uint8_t> frame;
     {

@@ -34,9 +34,8 @@ public:
     static bool MigrateLuaFiles(const std::string& oldDir, const std::string& newDir);
 };
 
-// WebDAV transport settings from a persisted config, applying the default
-// remote-root fallback. Shared by the API cloud handlers and the CLI verbs.
-// (DaemonService intentionally keeps the raw root without fallback.)
+// WebDAV settings from persisted config with the default remote-root fallback;
+// shared by API cloud handlers and CLI verbs. DaemonService keeps the raw root.
 WebDavConfig WebDavConfigFromDto(const ConfigDto& dto);
 
 } // namespace Manager

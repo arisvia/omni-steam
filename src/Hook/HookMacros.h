@@ -23,11 +23,9 @@
         HookManager::SetHookActive(#name, attached_);                                                                  \
     } while (0)
 
-// Resolve + attach + report the standard "installed / not resolved" lifecycle
-// for one hook. `component` is the log prefix (e.g. "Hooks_IPC"), `symbol` the
-// PatternLoader key, `name` the HOOK_FUNC basename (also the registry key).
-// Hooks with extra success-path work (provider registration, thunk fallback)
-// keep their bespoke if-blocks instead.
+// Standard resolve + attach + report lifecycle. `component` = log prefix, `symbol` =
+// PatternLoader key, `name` = HOOK_FUNC basename (registry key). Hooks with extra
+// success-path work (provider registration, thunk fallback) keep bespoke if-blocks.
 #define INSTALL_RESOLVED_HOOK(component, symbol, name)                                                                 \
     do {                                                                                                               \
         uintptr_t fn_##name = PatternLoader::GetFunctionAddress(symbol);                                               \

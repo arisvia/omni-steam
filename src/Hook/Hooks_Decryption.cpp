@@ -48,8 +48,7 @@ HOOK_FUNC(ConfigStoreGetBinary, int32_t, void* pObject, EConfigStore eConfigStor
         }
     }
 
-    // Fast rejection first: this hook fires for every config lookup, so the
-    // common path must not allocate.
+    // Fires for every config lookup: fast rejection, no allocation on the common path.
     const char* keyPos = KeyName ? FindCaseInsensitive(KeyName, "decryptionkey") : nullptr;
     if (!keyPos)
         return oConfigStoreGetBinary ? oConfigStoreGetBinary(pObject, eConfigStore, KeyName, Key, KeySize) : 0;

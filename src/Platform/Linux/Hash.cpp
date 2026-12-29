@@ -7,14 +7,12 @@
 
 #include "OmniPlatform/OmniPlatform.h"
 
-// ponytail: SHA-256 only, implemented in-house (FIPS 180-4). The injected core
-// must not carry a libcrypto dependency: the bullseye toolchain links OpenSSL
-// 1.1 while the CI host ships 3.x, and an unresolved versioned symbol under
-// LD_PRELOAD killed even /usr/bin/env (run 44251540185). Static OpenSSL is not
-// the escape hatch either - it drags non-PIC libz.a into the shared object
-// (R_X86_64_PC32 against z_errmsg). macOS answers the same problem with
-// CommonCrypto; Linux has no system digest, so the 100 lines below are it.
-// If more digests/HMAC are ever required, extend this file rather than
+// ponytail: SHA-256 only, in-house (FIPS 180-4); Linux has no system digest
+// (macOS uses CommonCrypto). The injected core must not carry libcrypto:
+// bullseye links OpenSSL 1.1 while CI hosts ship 3.x, and an unresolved
+// versioned symbol under LD_PRELOAD killed even /usr/bin/env (run 44251540185).
+// Static OpenSSL is no escape either - it drags non-PIC libz.a into the shared
+// object (R_X86_64_PC32 against z_errmsg). Extend this file rather than
 // reintroducing a crypto dependency into the hook.
 namespace OmniPlatform {
 namespace {

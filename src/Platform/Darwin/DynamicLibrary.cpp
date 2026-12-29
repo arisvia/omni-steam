@@ -9,12 +9,10 @@
 namespace OmniPlatform {
 
 DynamicLibrary::ModuleHandle DynamicLibrary::GetLoadedModule(const std::string& name) {
-    // dlopen(RTLD_NOLOAD) on dyld matches by RESOLVED PATH, not basename.
-    // Steam loads steamclient.dylib by absolute path outside the library
-    // search paths, so a bare-name NOLOAD query returns NULL even when the
-    // image is present (run 44258868872: dyld logged the load, core timed
-    // out). Enumerate dyld images, match the basename, then NOLOAD the full
-    // path to obtain a real handle.
+    // dlopen(RTLD_NOLOAD) matches by RESOLVED PATH, not basename: Steam loads
+    // steamclient.dylib by absolute path outside the search paths, so a
+    // bare-name query returns NULL even when mapped (run 44258868872).
+    // Enumerate dyld images, match basename, NOLOAD the full path for a handle.
     const uint32_t count = _dyld_image_count();
     for (uint32_t i = 0; i < count; ++i) {
         const char* image = _dyld_get_image_name(i);
@@ -31,9 +29,8 @@ DynamicLibrary::ModuleHandle DynamicLibrary::GetLoadedModule(const std::string& 
 }
 
 std::string DynamicLibrary::GetLoadedModulePath(const std::string& name) {
-    // Recover the on-disk path directly from the dyld image list by basename.
-    // dyld4 dlopen handles are opaque (not dladdr-able, not equal to the image
-    // header), so handle-based GetModulePath cannot be trusted for hashing.
+    // Recover the on-disk path from the dyld image list by basename: dyld4
+    // dlopen handles are opaque (not dladdr-able), untrustworthy for hashing.
     const uint32_t count = _dyld_image_count();
     for (uint32_t i = 0; i < count; ++i) {
         const char* image = _dyld_get_image_name(i);
@@ -56,9 +53,8 @@ void* DynamicLibrary::GetFunction(ModuleHandle handle, const std::string& name) 
 std::string DynamicLibrary::GetModulePath(ModuleHandle handle) {
     if (!handle)
         return "";
-    // dyld4 dlopen handles are not reliably dladdr-able. The handle is the
-    // image's mach_header; match it against the dyld image list to recover
-    // the on-disk path (needed to hash steamclient.dylib for signature keys).
+    // dyld4 handles are not reliably dladdr-able: match the handle (the image's
+    // mach_header) against the dyld image list to recover the path for hashing.
     const uint32_t count = _dyld_image_count();
     for (uint32_t i = 0; i < count; ++i) {
         if (reinterpret_cast<const void*>(_dyld_get_image_header(i)) == handle) {

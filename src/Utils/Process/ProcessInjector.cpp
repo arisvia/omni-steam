@@ -56,8 +56,7 @@ bool ProcessInjector::InjectModule(uint32_t processId, const std::string& module
         return false;
     }
 
-    // Refuse cross-bitness injection: a 64-bit LoadLibraryW address is invalid
-    // inside a WOW64 target and would crash it.
+    // Cross-bitness refused: a 64-bit LoadLibraryW address would crash a WOW64 target.
     BOOL targetWow64 = FALSE;
     IsWow64Process(hProcess, &targetWow64);
     BOOL selfWow64 = FALSE;
@@ -110,9 +109,8 @@ bool ProcessInjector::InjectModule(uint32_t processId, const std::string& module
 
     const DWORD waitResult = WaitForSingleObject(hThread, 10000);
     if (waitResult == WAIT_OBJECT_0) {
-        // Thread finished: the remote buffer can no longer be in use, so it is
-        // safe to release. Verify LoadLibraryW actually succeeded via the
-        // thread exit code (non-zero HMODULE).
+        // Thread finished: remote buffer safe to release. Exit code is the HMODULE;
+        // zero means LoadLibraryW failed.
         DWORD exitCode = 0;
         GetExitCodeThread(hThread, &exitCode);
         CloseHandle(hThread);
@@ -128,12 +126,9 @@ bool ProcessInjector::InjectModule(uint32_t processId, const std::string& module
         return true;
     }
 
-    // WAIT_TIMEOUT / WAIT_FAILED: the remote thread is STILL executing
-    // LoadLibraryW and reading pRemoteMem. Freeing the remote memory here
-    // would pull the page out from under it and crash the target process
-    // (common with antivirus scanning the DLL on first load). Leak the
-    // small path buffer instead - the loader frees it never, but the
-    // target process terminates long before this matters.
+    // WAIT_TIMEOUT / WAIT_FAILED: the remote thread still reads pRemoteMem; freeing
+    // it crashes the target (common when antivirus scans the DLL on first load).
+    // Leak the small path buffer instead; the target exits long before it matters.
     spdlog::warn("ProcessInjector: Remote LoadLibraryW in PID {} did not finish within 10s; leaving path buffer "
                  "and thread handle to the target process",
                  processId);
@@ -141,9 +136,7 @@ bool ProcessInjector::InjectModule(uint32_t processId, const std::string& module
     CloseHandle(hProcess);
     return false;
 #else
-    // addinject is implemented via CreateRemoteThread and only exists on
-    // Windows. Report the failure honestly instead of pretending the module
-    // was injected.
+    // CreateRemoteThread is Windows-only; report failure honestly, never pretend injection.
     spdlog::warn("ProcessInjector: Module injection is only implemented on Windows; skipping PID {}: {}", processId,
                  modulePath);
     return false;

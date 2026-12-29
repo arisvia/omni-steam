@@ -105,9 +105,8 @@ RequestReadStatus ReadFullRequest(SOCKET clientSocket, std::string& request) {
     }
     if (request.size() > kMaxRequestSize)
         return RequestReadStatus::TooLarge;
-    // EOF/timeout before the request was complete: a truncated request must
-    // be dropped, never routed (a half-uploaded ticket body used to reach the
-    // handler as if it were whole).
+    // EOF/timeout before completion: drop truncated requests, never route them
+    // (a half-uploaded ticket body once reached the handler as if whole).
     bool tooLarge = false;
     if (!request.empty() && IsRequestComplete(request, tooLarge))
         return RequestReadStatus::Ok;
@@ -118,10 +117,9 @@ bool SendAll(SOCKET clientSocket, const std::string& data) {
     size_t sent = 0;
     while (sent < data.size()) {
         int chunk = static_cast<int>((data.size() - sent > 0x7FFFFFFF) ? 0x7FFFFFFF : (data.size() - sent));
-        // MSG_NOSIGNAL on Linux/BSD: a peer that already went away (client
-        // disconnect, receive timeout) makes send() raise SIGPIPE, whose
-        // default disposition terminates the whole manager process. macOS has
-        // no MSG_NOSIGNAL and is covered by SO_NOSIGPIPE in
+        // MSG_NOSIGNAL on Linux/BSD: send() to a gone peer (disconnect, receive
+        // timeout) raises SIGPIPE, whose default disposition kills the manager.
+        // macOS lacks MSG_NOSIGNAL - covered by SO_NOSIGPIPE in
         // ApplySocketOptions below.
 #if defined(MSG_NOSIGNAL)
         int n = send(clientSocket, data.data() + sent, chunk, MSG_NOSIGNAL);
@@ -146,9 +144,8 @@ void ApplySocketOptions(SOCKET socket) {
     setsockopt(socket, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&tv), sizeof(tv));
 #endif
 #if defined(SO_NOSIGPIPE)
-    // macOS: MSG_NOSIGNAL does not exist, so suppress SIGPIPE per socket. This
-    // must be set on the ACCEPTED socket - SO_NOSIGPIPE is not inherited from
-    // the listener.
+    // macOS has no MSG_NOSIGNAL: suppress SIGPIPE per socket. Must be set on
+    // the ACCEPTED socket - SO_NOSIGPIPE is not inherited from the listener.
     const int one = 1;
     setsockopt(socket, SOL_SOCKET, SO_NOSIGPIPE, reinterpret_cast<const char*>(&one), sizeof(one));
 #endif
@@ -162,10 +159,9 @@ void HandleClient(SOCKET clientSocket) {
     if (readStatus == RequestReadStatus::TooLarge) {
         SendAll(clientSocket, ApiRouter::MakeHttpResponse(413, "application/json",
                                                           "{\"success\":false,\"message\":\"Payload Too Large\"}"));
-        // The peer may still be uploading. Closing with unread data in the
-        // receive queue sends RST, which wipes the 413 we just queued before
-        // the client can read it (observed on Windows). Graceful half-close
-        // then a short bounded drain lets the response arrive reliably.
+        // The peer may still be uploading: closing with unread data in the
+        // receive queue sends RST, wiping the queued 413 before the client can
+        // read it (observed on Windows). Half-close, then a short bounded drain.
 #if defined(_WIN32)
         shutdown(clientSocket, SD_SEND);
 #else
@@ -284,9 +280,9 @@ void WebServer::Stop() {
 
     g_serverRunning.store(false);
     if (g_listenSocket != INVALID_SOCKET) {
-        // shutdown() is required on every platform: close() alone does not wake
-        // a thread blocked in accept() reliably (POSIX leaves it implementation
-        // defined), which would hang the join() below forever.
+        // shutdown() on every platform: close() alone does not reliably wake a
+        // thread blocked in accept() (POSIX leaves it implementation-defined),
+        // which would hang the join() below forever.
         shutdown(g_listenSocket, SD_BOTH);
         closesocket(g_listenSocket);
         g_listenSocket = INVALID_SOCKET;

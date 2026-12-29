@@ -28,10 +28,9 @@ std::mutex g_dlcMutex;
 std::unordered_set<uint32_t> g_knownDlcs;
 std::unordered_map<uint32_t, std::vector<uint32_t>> g_baseAppToDlcs;
 std::unordered_set<uint32_t> g_pendingFetches;
-// Bases whose metadata was read successfully, including those that turned
-// out to have no DLC. Without this an app with no DLC is re-queried on
-// every CheckAppOwnership call - observed re-querying one app 7 times in
-// 35s. A FAILED lookup is deliberately not recorded, so it retries.
+// Successful reads, including no-DLC results; otherwise no-DLC apps re-query on
+// every CheckAppOwnership (observed: one app 7 times in 35s). Failed lookups are
+// deliberately not recorded so they retry.
 std::unordered_set<uint32_t> g_completedFetches;
 bool g_initialized = false;
 
@@ -48,11 +47,8 @@ std::string GetDlcCachePath() {
 
 } // namespace
 
-// Store details drop pre-order and delisted DLC entirely: appdetails answers
-// {"<appid>":{"success":false}} for a retired application, and for a live one it
-// lists only the DLC that has a store page. Public PICS keeps both - measured on
-// 3920610, store listed 2 DLC where PICS listofdlc listed 6, and 4532590 is
-// retired yet still has a readable PICS record.
+// Store details drop pre-order/delisted DLC: retired apps answer success=false;
+// live ones list only DLC with a store page. Public PICS keeps both.
 std::vector<uint32_t> DlcStoreParse::StoreDlcArray(const std::string& body) {
     std::vector<uint32_t> ids;
     std::regex dlcArrayRegex(R"regex("dlc"\s*:\s*\[([^\]]*)\])regex");
@@ -75,9 +71,8 @@ std::vector<uint32_t> DlcStoreParse::StoreDlcArray(const std::string& body) {
 }
 
 namespace {
-// Walks a PICS document to "<appid>": { ... } and returns it with braces.
-// Mirrors the manager's FindPicsAppBlock: the exact app root, not the first
-// numeric-looking object, and brace-balanced so nested objects stay intact.
+// Returns the brace-balanced "<appid>": { ... } block: the exact app root, not the
+// first numeric-looking object (mirrors the manager's FindPicsAppBlock).
 std::string FindPicsAppBlock(const std::string& json, uint32_t appId) {
     const std::string rootKey = "\"" + std::to_string(appId) + "\"";
     size_t searchFrom = 0;
@@ -177,14 +172,13 @@ void DlcStore::Initialize() {
             }
 
             if (dlcCount > 10000)
-                break; // Boundary sanity check
+                break;
 
             std::vector<uint32_t> dlcs(dlcCount);
             if (dlcCount > 0) {
                 in.read(reinterpret_cast<char*>(dlcs.data()), sizeof(uint32_t) * dlcCount);
                 for (uint32_t dlcId : dlcs) {
-                    // Redistributable entries in legacy caches are dropped on
-                    // load so stale pollution self-heals without a manual wipe.
+                    // Drop legacy redistributable entries on load: stale pollution self-heals.
                     if (!IsValveRedistributionAppId(dlcId)) {
                         g_knownDlcs.insert(dlcId);
                     }
@@ -237,8 +231,7 @@ void DlcStore::RegisterDlcs(uint32_t baseAppId, const std::vector<uint32_t>& dlc
         std::lock_guard<std::mutex> lock(g_dlcMutex);
         auto& list = g_baseAppToDlcs[baseAppId];
         for (uint32_t dlcId : dlcIds) {
-            // Store pages list Valve redistributables (VC++ runtimes etc.) as
-            // "DLC" - never persist or unlock them.
+            // Store pages list Valve redistributables (VC++ runtimes) as "DLC": never persist them.
             if (IsValveRedistributionAppId(dlcId) || std::find(list.begin(), list.end(), dlcId) != list.end()) {
                 continue;
             }
@@ -256,8 +249,7 @@ size_t DlcStore::Count() {
 }
 
 void DlcStore::SaveCache() {
-    // Serialize the payload under the lock, then perform file I/O outside so
-    // ownership hot paths are never blocked by disk latency.
+    // Serialize under the lock, I/O outside: ownership hot paths never wait on disk.
     std::string serialized;
     {
         std::lock_guard<std::mutex> lock(g_dlcMutex);
@@ -310,11 +302,9 @@ void DlcStore::AsyncFetchAppDlcs(uint32_t baseAppId) {
     }
 
     OmniPlatform::Thread::StartDetached([baseAppId]() {
-        // Both sources are consulted and merged, not used as fallbacks: store
-        // details and PICS disagree about what counts as DLC, and each knows
-        // about ids the other omits. Measured on 3920610: store listed 2 DLC,
-        // PICS listofdlc listed 6 (the extra 4 are pre-order). On 4532590 store
-        // returns success=false while PICS still has the record.
+        // Merge both sources, not fallbacks: each knows ids the other omits.
+        // 3920610: store 2 DLC vs PICS 6 (extra 4 pre-order); 4532590: store
+        // success=false, PICS still has the record.
         std::string storeUrl = std::string(OmniEndpoints::Steam::kAppDetailsApi) +
                                "?appids=" + std::to_string(baseAppId) + "&filters=basic,dlc";
         auto storeResp = OmniPlatform::Http::Get(storeUrl, 6000);
@@ -333,8 +323,7 @@ void DlcStore::AsyncFetchAppDlcs(uint32_t baseAppId) {
             picsDlcs = DlcStoreParse::PicsDlcList(picsResp.body, baseAppId, &retired);
         }
 
-        // Union, preserving store order first. A DLC known to either source is
-        // a real DLC; RegisterDlcs still filters Valve redistributables.
+        // Union, store order first; RegisterDlcs still filters Valve redistributables.
         std::vector<uint32_t> fetchedDlcs = storeDlcs;
         for (uint32_t id : picsDlcs) {
             if (std::find(fetchedDlcs.begin(), fetchedDlcs.end(), id) == fetchedDlcs.end()) {
@@ -345,8 +334,7 @@ void DlcStore::AsyncFetchAppDlcs(uint32_t baseAppId) {
         {
             std::lock_guard<std::mutex> lock(g_dlcMutex);
             g_pendingFetches.erase(baseAppId);
-            // Only a source that actually answered counts as done; a network
-            // failure must stay retryable.
+            // Only an answering source counts as done; network failures stay retryable.
             if (storeOk || picsOk) {
                 g_completedFetches.insert(baseAppId);
             }
@@ -359,9 +347,7 @@ void DlcStore::AsyncFetchAppDlcs(uint32_t baseAppId) {
             return;
         }
 
-        // Nothing found is now reported. This used to be silent, so a game whose
-        // DLC could not be discovered looked exactly like a game that has none -
-        // the DLC simply never unlocked and the log gave no reason.
+        // Report empty results: discovery failure must not look like a game with no DLC.
         if (retired) {
             spdlog::warn("DlcStore: AppID {} is retired and exposes no DLC list; add its DLCs manually via "
                          "addappid() in a Lua script",

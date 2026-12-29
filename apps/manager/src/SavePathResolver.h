@@ -10,10 +10,9 @@ struct SaveLocation {
     std::string path;
     std::string description; // e.g. "Proton CompatData", "Steam UserData", "Windows AppData"
     bool exists = false;
-    // Stable per-location identifier, unique within one LocateSaveDirectories
-    // result. Used as the namespace subdirectory in backups:
-    // <appid>/<timestamp>/<key>/<relativePath>. Examples: "userdata_<account>",
-    // "ufs_<root>", "native_local", "proton_<library>_<sub>", "mac_appsupport".
+    // Stable per-location key, unique within one LocateSaveDirectories result;
+    // the backup namespace subdir <appid>/<timestamp>/<key>/<relativePath>.
+    // E.g. "userdata_<account>", "ufs_<root>", "native_local", "proton_<library>_<sub>", "mac_appsupport".
     std::string key;
 };
 

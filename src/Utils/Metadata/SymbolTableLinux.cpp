@@ -1,8 +1,5 @@
-// ELF symbol-table enumeration (Linux).
-//
-// Locates the module's on-disk image via /proc/self/maps, then parses its
-// section headers to enumerate .dynsym and (when present) the full .symtab.
-// 64-bit only: OmniSteam targets x86_64/arm64, so ELF32 images are rejected.
+// ELF symbol enumeration (Linux): /proc/self/maps image, .dynsym + .symtab via
+// section headers. 64-bit only (OmniSteam targets x86_64/arm64); ELF32 rejected.
 
 #include "SymbolTable.h"
 

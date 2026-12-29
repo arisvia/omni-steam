@@ -106,8 +106,7 @@ void InvalidateScriptCache() {
 }
 
 // Toggle/delete guard against HTTP path traversal: only directories the
-// manager itself listed or wrote to are manageable. Production callers always
-// use the default candidate Lua directories; tests register their temp dir.
+// manager itself listed or wrote are manageable. Tests register their temp dir.
 void RegisterManagedRoot(const std::string& dir) {
     try {
         std::lock_guard<std::mutex> lock(g_managedRootsMutex);
@@ -163,8 +162,8 @@ std::string ScriptManager::GenerateLuaScript(const UnlockGameSpec& spec) {
     }
 
     // 2. Extra Depot Keys for Main Game. Depots carrying dlcappid belong to
-    // their DLC section, not to the base game, even when the base app record
-    // is the one that lists their manifests.
+    // their DLC section, not the base game, even when the base app record
+    // lists their manifests.
     std::set<uint32_t> dlcSet(spec.dlcAppIds.begin(), spec.dlcAppIds.end());
     bool hasGameDepots = false;
     for (const auto& [depotId, keyHex] : spec.depotKeys) {
@@ -181,10 +180,10 @@ std::string ScriptManager::GenerateLuaScript(const UnlockGameSpec& spec) {
         oss << "\n";
     }
 
-    // 3. DLC App IDs (with their respective depot keys if available).
-    // A keyed line registers the same DLC AppID and supplies its key, so emit
-    // a bare line only when no key exists. Depot IDs that merely belong to a
-    // DLC are emitted separately and never replace the DLC registration.
+    // 3. DLC App IDs (with their depot keys if available). A keyed line
+    // registers the DLC AppID and supplies its key: emit a bare line only when
+    // no key exists. Depot IDs belonging to a DLC are emitted separately,
+    // never replacing the DLC registration.
     if (!spec.dlcAppIds.empty()) {
         oss << "-- Unlock All DLCs (" << spec.dlcAppIds.size() << " items)\n";
         for (uint32_t dlcId : spec.dlcAppIds) {
@@ -371,11 +370,10 @@ bool ScriptManager::SaveGameUnlock(const UnlockGameSpec& spec, const std::string
         out << content;
         spdlog::info("ScriptManager: Successfully saved unlock script for {} to {}", spec.appId, fullPath);
 
-        // Pre-create appmanifest in steamapps so Steam UI immediately displays
-        // the game in Library. ONLY when the script is being saved into the
-        // REAL Steam lua directory - tests and custom dirs must never touch
-        // the production Steam environment (regression: a test run once wrote
-        // a bogus appmanifest_9999.acf into the live steamapps folder).
+        // Pre-create appmanifest so Steam UI shows the game in Library
+        // immediately - ONLY when saving into the REAL Steam lua directory;
+        // tests/custom dirs must never touch production (a test once wrote a
+        // bogus appmanifest_9999.acf into the live steamapps folder).
         std::string steamLuaDir;
         std::string steamRoot = OmniPlatform::Paths::GetSteamInstallPath();
         if (!steamRoot.empty()) {

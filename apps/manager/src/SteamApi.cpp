@@ -52,9 +52,8 @@ std::string CapsuleImageUrl(uint32_t appId) {
     return std::string(OmniEndpoints::Steam::kImageCdnBase) + std::to_string(appId) + "/capsule_sm_120.jpg";
 }
 
-// Locates the "<appId>": { ... } root inside a PICS document and returns the
-// object including braces ("" when absent). Matches the exact app root
-// rather than the first numeric-looking object.
+// The exact "<appId>": { ... } root in a PICS document, braces included
+// ("" when absent) - not the first numeric-looking object.
 std::string FindPicsAppBlock(const std::string& json, uint32_t appId) {
     const std::string rootKey = "\"" + std::to_string(appId) + "\"";
     size_t searchFrom = 0;

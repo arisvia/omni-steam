@@ -70,9 +70,8 @@ size_t FindContainerEnd(std::string_view json, size_t open) {
     return std::string_view::npos;
 }
 
-// Iterates depth-1 members of an object body (the text between its braces,
-// or a whole document). Nested containers are skipped wholesale, so a key
-// inside a child object never matches at this level.
+// Iterate depth-1 members of an object body (or whole document); nested
+// containers are skipped wholesale, so child keys never match at this level.
 ObjectMembers::ObjectMembers(std::string_view body) : body_(body) {}
 
 bool ObjectMembers::Next(std::string_view& key, std::string_view& value) {

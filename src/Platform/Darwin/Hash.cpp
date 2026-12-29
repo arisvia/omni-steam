@@ -6,10 +6,9 @@
 
 #include "OmniPlatform/OmniPlatform.h"
 
-// ponytail: SHA-256 only; no streaming/HMAC is needed here. CommonCrypto lives
-// in libSystem (universal), so fat arm64+x86_64 builds need no OpenSSL at all.
-// If more digests/HMAC are ever required, add them here rather than reintroducing
-// a Homebrew keg dependency that only carries one architecture.
+// ponytail: SHA-256 only. CommonCrypto lives in libSystem (universal), so fat
+// arm64+x86_64 builds need no OpenSSL. Add further digests/HMAC here rather
+// than a Homebrew keg dependency that only carries one architecture.
 namespace OmniPlatform {
 
 std::string Hash::Sha256(const std::vector<uint8_t>& data) {

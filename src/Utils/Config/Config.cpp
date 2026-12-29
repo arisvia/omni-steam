@@ -13,9 +13,8 @@
 namespace {
 struct ConfigSnapshot {
     std::vector<std::string> luaPaths;
-    // Stored as the preset token, never as a resolved URL: ManifestClient owns the
-    // token -> provider expansion, so a user override and the built-in default follow the
-    // same path and the dashboard can round-trip the value it read.
+    // Preset token, never a resolved URL: ManifestClient owns token -> provider
+    // expansion, so overrides and defaults share one path and the dashboard round-trips.
     std::string manifestUrl = OmniEndpoints::Manifest::kDefaultUpstream;
     bool statsEnabled = true;
     bool autoUnlockDlc = true;

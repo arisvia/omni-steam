@@ -506,10 +506,10 @@ bool CloudSaveManager::BackupAppSaves(uint32_t appId, const WebDavConfig& webdav
     RecordSyncStatus({appId, "backup", ok ? "success" : "failed", timestamp, uploadedFiles, totalBytes,
                       ok ? "Backup completed" : "Upload failed"});
     if (ok) {
-        // Remote retention: after a successful upload, recursively delete every
-        // timestamp collection outside the newest 5 (DELETE on a WebDAV
-        // collection is recursive on both platform implementations). Failures
-        // only warn - pruning must never invalidate a successful backup.
+        // Remote retention: after upload, recursively delete timestamp
+        // collections outside the newest 5 (WebDAV DELETE on a collection is
+        // recursive on both platforms). Failures only warn - pruning must
+        // never invalidate a successful backup.
         auto backups = ListRemoteBackups(appId, webdav);
         std::vector<std::string> timestamps;
         timestamps.reserve(backups.size());
@@ -530,9 +530,8 @@ void RestoreDirectoryTree(const std::string& remoteAppDir, const std::string& lo
                           const std::function<WebDavResponse(const std::string&)>& propFindFn,
                           const std::function<WebDavResponse(const std::string&)>& downloadFn, size_t& restoredFiles,
                           size_t& totalBytes) {
-    // Recursive walk: backups preserve subdirectories (EnsureRemoteDirs on
-    // upload), so restore must descend into collections instead of skipping
-    // them - Depth:1 PROPFIND alone silently dropped nested saves.
+    // Recursive walk: backups preserve subdirectories, so restore must descend
+    // into collections - Depth:1 PROPFIND alone silently dropped nested saves.
     std::function<void(const std::string&, const std::string&, int)> restoreDir =
         [&](const std::string& remoteDir, const std::string& localParent, int depth) {
             if (depth > 8) {
@@ -590,10 +589,10 @@ bool CloudSaveManager::RestoreAppSaves(uint32_t appId, const WebDavConfig& webda
     // Empty WebDAV URL restores from the local snapshot repository instead.
     const bool useLocal = webdav.serverUrl.empty();
 
-    // Routing destinations. With an explicit targetLocalDir every file goes
-    // there (legacy semantics); otherwise each backup locationKey is matched
-    // against the discovered save locations, and legacy flat backups fall back
-    // to a single directory, preferring one that actually exists.
+    // Routing: explicit targetLocalDir sends everything there (legacy);
+    // otherwise match each backup locationKey against discovered save
+    // locations. Legacy flat backups fall back to one directory, preferring
+    // one that actually exists.
     std::vector<SaveLocation> locations;
     std::string fallbackDir = targetLocalDir;
     if (targetLocalDir.empty()) {

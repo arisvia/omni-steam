@@ -41,8 +41,7 @@ std::string DiskCachePath() {
 }
 
 // File layout: [magic u32][version u32][count u32]{appId u32, steamId u64}*
-// Appends extend the record stream beyond the declared count; readers accept
-// trailing records so appended entries are visible without consolidation.
+// Appends extend past the declared count; readers drain to EOF so they stay visible.
 constexpr uint32_t kDiskMagic = 0x53535449; // "ITSS"
 constexpr uint32_t kDiskVersion = 1;
 constexpr size_t kMaxFileSizeBytes = kMaxCacheEntries * 12 + 12;
@@ -124,8 +123,7 @@ void StoreSteamId(uint32_t appId, uint64_t steamId) {
         std::lock_guard<std::mutex> lock(g_mutex);
         g_failures.erase(appId);
         g_cache[appId] = steamId;
-        // Disk writes share the cache lock: independent async completions must
-        // not mutate g_cache while compaction iterates or interleave appends.
+        // Disk writes share the cache lock: no g_cache mutation during compaction, no interleaved appends.
         fs::create_directories(fs::path(DiskCachePath()).parent_path());
         AppendRecord(appId, steamId);
     } catch (...) {
@@ -163,9 +161,8 @@ void PrefetchDonorSteamId(uint32_t appId) {
             return; // a fetch for this app is already running
     }
 
-    // Resolving a donor performs an HTTP GET that can stall for the whole
-    // timeout. Never run that on the caller's thread: Steam's packet-send path
-    // calls into the hook, so a stall surfaces as visible client lag.
+    // The donor HTTP GET can stall for the whole timeout; on the caller's thread
+    // (Steam's packet-send path) that surfaces as visible client lag.
     OmniPlatform::Thread::StartDetached([appId]() {
         uint64_t donor = 0;
         GetDonorSteamId(appId, &donor);

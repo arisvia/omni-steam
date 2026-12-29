@@ -39,9 +39,9 @@ bool ReplaceFile(const fs::path& destination, std::string_view contents) {
     }
 
     fs::path temporary = destination;
-    // The PID alone is not unique enough: the process-exit writer (DllMain / library
-    // destructor) can race the init thread that is still booting, and both would then
-    // funnel two different payloads through one scratch file.
+    // PID alone is not unique: the process-exit writer (DllMain / library
+    // destructor) can race the booting init thread, funnelling two different
+    // payloads through one scratch file.
     static std::atomic<uint64_t> scratchSequence{0};
     temporary += "." + std::to_string(OmniPlatform::Process::GetCurrentProcessId()) + "." +
                  std::to_string(scratchSequence.fetch_add(1, std::memory_order_relaxed)) + ".tmp";
@@ -137,10 +137,9 @@ static void InitializeOmniSteam() {
         return; // Never hook into steamwebhelper.exe or helper processes
     }
 
-    // Pre-log stderr breadcrumb (stderr is unbuffered): CI needs it to tell
-    // "library never loaded" apart from "host died before spdlog flushed".
-    // Printed only for accepted hosts — every Steam child process inherits the
-    // preload, so an unconditional line buries the real signal.
+    // Unbuffered stderr breadcrumb: CI must tell "library never loaded" from
+    // "host died before spdlog flushed". Accepted hosts only - every Steam
+    // child inherits the preload, an unconditional line buries the signal.
     std::fprintf(stderr, "[omnisteam] attached pid=%u exe=%s\n", OmniPlatform::Process::GetCurrentProcessId(),
                  OmniPlatform::Process::GetExecutablePath().c_str());
 
@@ -161,16 +160,13 @@ static void InitializeOmniSteam() {
         const std::string targetModule = "steamclient.so";
 #endif
 
-        // Wait for the host to map the steamclient module. The deadline must
-        // work WITHOUT configuration: SteamRT under pressure-vessel scrubs the
-        // environment on the way into the container, so an env override only
-        // reaches processes outside it - the default itself has to outlast a
-        // cold CI bootstrap (measured: the host was still running Steam's own
-        // update check 2 minutes after our old 60s deadline fired).
-        // Poll at 100ms for the first 10s (interactive launches map the module
-        // immediately), then once a second: the loaded-module probe parses
-        // /proc/self/maps, and ten minutes of 100ms polling is pure churn in a
-        // host that is never going to load it.
+        // The deadline must work WITHOUT configuration: SteamRT's
+        // pressure-vessel scrubs the env entering the container, so an override
+        // only reaches processes outside it. The default must outlast a cold CI
+        // bootstrap (measured: Steam's own update check still running 2 minutes
+        // after the old 60s deadline fired). Poll 100ms for the first 10s
+        // (interactive launches map immediately), then 1s: the probe parses
+        // /proc/self/maps - minutes of 100ms polling is pure churn.
         int deadlineMs = 600000;
         if (const char* envWait = std::getenv("OMNISTEAM_TARGET_MODULE_WAIT_SECONDS")) {
             const int seconds = std::atoi(envWait);
@@ -246,9 +242,9 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD dwReason, LPVOID /*lpReserved*/) {
         DisableThreadLibraryCalls(hModule);
         InitializeOmniSteam();
     }
-    // ponytail: leaving detours until process teardown avoids rewriting live Steam
-    // code from DllMain's loader lock; add an explicit shutdown hook if DLL
-    // hot-unload is ever required. CoreInstaller invalidates the stale PID.
+    // ponytail: leaving detours until teardown avoids rewriting live Steam code
+    // under DllMain's loader lock; CoreInstaller invalidates the stale PID. Add
+    // an explicit shutdown hook if DLL hot-unload is ever required.
     return TRUE;
 }
 #elif defined(OMNI_PLATFORM_LINUX) || defined(OMNI_PLATFORM_MACOS)

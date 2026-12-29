@@ -8,11 +8,8 @@
 
 #include "Utils/Metadata/ProtoFields.h"
 
-// Local synthesis of GetUserStats responses.
-//
-// When no donor SteamID is known, asking Valve for the stats of an app the
-// account does not own makes the client surface an error. Answering the
-// request ourselves keeps the achievement UI quiet instead.
+// Local synthesis of GetUserStats responses: with no donor SteamID, asking Valve
+// for stats of an unowned app surfaces a client error; answer locally instead.
 //
 // Wire layout: [MsgHdr{uint32 eMsg; uint32 headerLength}][header][body]
 //   CMsgClientGetUserStatsResponse (legacy, eMsg 819)
@@ -54,9 +51,8 @@ inline std::vector<uint8_t> BuildServiceResponse(uint64_t jobId, const std::stri
     return AssemblePacket(k_EMsgServiceMethodResponse, header, {});
 }
 
-// Empty k_EResultOK answer to a legacy CMsgClientGetUserStats (eMsg 818).
-// The caller's proto header is preserved verbatim; only the body is rebuilt
-// with the request's game_id plus a zero crc_stats.
+// Empty k_EResultOK answer to legacy CMsgClientGetUserStats (eMsg 818); caller's
+// proto header preserved verbatim, body rebuilt with game_id + zero crc_stats.
 inline std::vector<uint8_t> BuildLegacyResponse(const uint8_t* pHdr, uint32_t cbHdr, uint64_t gameId) {
     std::vector<uint8_t> header(pHdr, pHdr + cbHdr);
     std::vector<uint8_t> body;

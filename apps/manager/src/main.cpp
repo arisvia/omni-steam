@@ -132,9 +132,8 @@ int main(int argc, char* argv[]) {
 
         // 3. Core Management
         if (cmd == "open" && argc > 2) {
-            // steam://install/<id> makes the client adopt an already-licensed
-            // app into its library install flow (manifest bootstrap) - required
-            // for unlocked games that have never been installed before.
+            // steam://install/<id> adopts an already-licensed app into the install
+            // flow (manifest bootstrap) - required for never-installed unlocked games.
             try {
                 uint32_t appId = static_cast<uint32_t>(std::stoul(argv[2]));
                 if (appId == 0) {

@@ -62,9 +62,8 @@ std::string SanitizeKeyComponent(const std::string& value) {
     return out.empty() ? "unknown" : out;
 }
 
-// Keys must be unique within one LocateSaveDirectories result: on collision
-// append the account id (UFS roots shared by several accounts), then numeric
-// suffixes as a last resort.
+// Keys must be unique per LocateSaveDirectories result: on collision append
+// the account id (shared UFS roots), then numeric suffixes as a last resort.
 void AssignUniqueKey(SaveLocation& loc, const std::string& baseKey, const std::string& accountId,
                      std::set<std::string>& usedKeys) {
     std::string candidate = SanitizeKeyComponent(baseKey);
@@ -156,9 +155,8 @@ void SavePathResolver::ParseRemoteCacheLocations(const std::string& vdfPath, uin
                     }
                     keyBase = "ufs_" + rootLower;
                 }
-                // Windows UFS roots are deliberately ignored on macOS: the Steam
-                // client there runs native builds, and mapping them onto a Proton
-                // compatdata path would invent directories that never exist.
+                // Windows UFS roots are ignored on macOS: the client there runs
+                // native builds; Proton compatdata paths would never exist.
 #else
                 else if (rootLower == "winmydocuments" || rootLower == "winappdatalocal" ||
                          rootLower == "winappdataroaming" || rootLower == "winsavedgames") {

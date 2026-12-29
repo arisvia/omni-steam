@@ -57,19 +57,16 @@ bool Detour::Detach(void** /*ppPointer*/, void* /*pDetour*/) {
     if (!g_funchook)
         return true; // nothing was ever attached: detaching is a no-op success
     if (!g_installed) {
-        // Prepared but never committed (attach failed mid-transaction, or a
-        // caller uninstalls without installing). No client code was patched,
-        // so dropping the handle IS the complete rollback.
+        // Prepared but never committed: no client code was patched, so
+        // dropping the handle IS the complete rollback.
         funchook_destroy(g_funchook);
         g_funchook = nullptr;
         return true;
     }
     // funchook has no per-entry uninstall: one call restores EVERY hook this
-    // handle installed. The old code ran uninstall+destroy on the first
-    // Detach, so every later module's DETACH_HOOK hit a null handle and
-    // failed - harmless only because the first call had already restored all
-    // entries. Keep the handle alive after a failed uninstall so a retry can
-    // still restore the client's original code.
+    // handle installed, so uninstall+destroy on the first Detach left later
+    // modules with a null handle. Keep the handle alive after a failed
+    // uninstall so a retry can still restore the client's original code.
     int rv = funchook_uninstall(g_funchook, 0);
     if (rv != 0) {
         spdlog::error("funchook_uninstall failed: {}", funchook_error_message(g_funchook));

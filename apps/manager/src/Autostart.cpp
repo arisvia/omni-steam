@@ -26,10 +26,8 @@ std::mutex g_autostartMutex;
 std::string g_testBackendDir; // empty = native OS backend
 
 #if defined(OMNI_PLATFORM_WINDOWS)
-// Only the Windows backend reads the Run key, so this lives inside the same
-// guard as its users: a constant defined outside it is unused on the Linux and
-// macOS legs, and clang-tidy promotes that to an error via
-// WarningsAsErrors: 'clang-diagnostic-*'.
+// Inside the Windows guard with its users: outside it the constant is unused
+// on Linux/macOS and clang-tidy errors via WarningsAsErrors: 'clang-diagnostic-*'.
 constexpr char kRunValueName[] = "OmniSteamDaemon";
 #endif
 
@@ -37,9 +35,8 @@ std::string ResolveExecutable(const std::string& exePath) {
     return exePath.empty() ? OmniPlatform::Process::GetExecutablePath() : exePath;
 }
 
-// Quote paths with spaces the way both the Windows Run key and freedesktop
-// Exec= expect. Embedded quotes are refused by the caller (never valid in a
-// path we produced ourselves).
+// Quote paths with spaces as the Windows Run key and freedesktop Exec= expect.
+// Embedded quotes are refused by the caller (never valid in our own paths).
 std::string BuildCommand(const std::string& exePath, uint16_t port) {
     std::string cmd = "\"" + exePath + "\" daemon";
     if (port != 8080) {
@@ -254,9 +251,8 @@ bool Autostart::SetEnabled(bool enabled, uint16_t port, const std::string& exePa
 
 void Autostart::Refresh() {
     std::lock_guard<std::mutex> lock(g_autostartMutex);
-    // Only refresh an entry the user previously registered; never create one
-    // implicitly. Keeps a moved executable working across updates, and keeps
-    // the port the user registered with.
+    // Only refresh an entry the user registered; never create one implicitly.
+    // Keeps a moved executable working and preserves the registered port.
     if (!BackendIsEnabled())
         return;
     const std::string exe = ResolveExecutable("");

@@ -16,10 +16,8 @@ constexpr uint8_t kAccessTokenTag = 0x10; // field 2, wire type 0
 constexpr uint32_t kMaxTokenString = 32;
 
 uint64_t ResolveConfiguredToken(uint32_t appId) {
-    // A configured access token is itself the intent signal: patching is
-    // keyed on token presence, so no additional unlock/depot registration
-    // requirement (the old HasApp/HasDepot gate broke exactly the
-    // token-only configuration the PICS injector exists to serve).
+    // Token presence is the intent signal: no unlock/depot registration gate (the
+    // old HasApp/HasDepot gate broke token-only configurations).
     std::string token = LuaConfig::GetAccessToken(appId);
     if (token.empty() || token.size() > kMaxTokenString)
         return 0;
@@ -34,8 +32,7 @@ uint64_t ResolveConfiguredToken(uint32_t appId) {
     }
 }
 
-// Appends the configured access_token to one App entry when needed.
-// Returns false when the entry is malformed or already carries the right token.
+// False when the entry is malformed or already carries the right token.
 bool PatchAppEntry(const uint8_t* data, uint64_t len, std::vector<uint8_t>& out) {
     uint32_t appId = 0;
     bool hasAppId = false;
@@ -91,7 +88,6 @@ bool PatchProductInfoRequest(const uint8_t* body, uint32_t cbBody, std::vector<u
         std::vector<uint8_t> patchedEntry;
         if (f.field == 1 && f.wire == ProtoFields::WireLengthDelim &&
             PatchAppEntry(f.payload, f.payloadSize, patchedEntry)) {
-            // Re-emit with a fresh length prefix around the patched entry.
             ProtoFields::AppendBytesField(patched, 1, patchedEntry);
             modified = true;
         } else {

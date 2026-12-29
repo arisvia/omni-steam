@@ -3,21 +3,14 @@
 #include <functional>
 #include <string>
 
-// Runtime symbol-table enumeration for loaded modules.
-//
-// This is the zero-maintenance counterpart to pattern scanning: on platforms
-// whose Steam libraries retain symbol information (steamclient.so /
-// steamclient.dylib), PatternLoader resolves hook targets directly from the
-// module's own symbol data at startup - fully adaptive across client updates.
+// Runtime symbol enumeration: the zero-maintenance counterpart to pattern scanning
+// where Steam libraries retain symbols (steamclient.so / steamclient.dylib).
 namespace SymbolTable {
 
-// Iterates defined function symbols of a loaded module (in-memory metadata;
-// never modifies the target process).
-//
+// Iterates defined function symbols (in-memory metadata; never modifies the process).
 //   name      : raw symbol name (mangled where applicable)
 //   demangled : best-effort demangled form (equals name when unavailable)
 //   rva       : symbol offset from the module base
-//
 // Return false from the callback to stop enumeration early.
 using SymbolCallback = std::function<bool(const std::string& name, const std::string& demangled, uint64_t rva)>;
 

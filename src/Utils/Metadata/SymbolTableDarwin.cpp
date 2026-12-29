@@ -1,8 +1,6 @@
-// Mach-O symbol-table enumeration (macOS).
-//
-// Locates the loaded image through dyld APIs and walks its LC_SYMTAB load
-// command in memory (the __LINKEDIT segment is always mapped contiguously,
-// so file offsets resolve to header-relative addresses).
+// Mach-O symbol enumeration (macOS): dyld image + in-memory LC_SYMTAB walk.
+// __LINKEDIT is mapped contiguously, so file offsets resolve to header-relative
+// addresses.
 
 #include "SymbolTable.h"
 

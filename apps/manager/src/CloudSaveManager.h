@@ -26,10 +26,9 @@ struct CloudSyncStatus {
     std::string message;
 };
 
-// Pure retention helper: given backup timestamp directory names (any order,
-// possibly duplicated), returns the ones outside the newest `keep` entries,
-// i.e. the list that should be deleted. Newest-first lexicographic order on
-// the fixed-width YYYYMMDD_HHMMSS format matches chronological order.
+// Pure retention helper: given backup timestamp dir names (any order, possibly
+// duplicated), return those outside the newest `keep`. Fixed-width
+// YYYYMMDD_HHMMSS makes descending lexicographic order chronological.
 std::vector<std::string> PruneTimestamps(const std::vector<std::string>& timestamps, size_t keep);
 
 class CloudSaveManager {
@@ -41,9 +40,8 @@ public:
     static std::vector<BackupMetadata> ListRemoteBackups(uint32_t appId, const WebDavConfig& webdav);
     static std::string GetLocalBackupDirectory(uint32_t appId);
 
-    // Test-only seam: overrides save-location discovery used by
-    // BackupAppSaves/BackupAppSavesLocal/RestoreAppSaves. Pass an empty
-    // function to restore the default SavePathResolver::LocateSaveDirectories.
+    // Test-only seam overriding save-location discovery for backup/restore;
+    // an empty function restores SavePathResolver::LocateSaveDirectories.
     static void SetLocationProviderForTests(std::function<std::vector<SaveLocation>(uint32_t)> provider);
 
     static void RecordSyncStatus(const CloudSyncStatus& status);

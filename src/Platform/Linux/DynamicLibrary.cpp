@@ -49,12 +49,10 @@ DynamicLibrary::ModuleHandle DynamicLibrary::GetLoadedModule(const std::string& 
     if (ModuleHandle handle = dlopen(name.c_str(), RTLD_NOLOAD | RTLD_NOW)) {
         return handle;
     }
-    // RTLD_NOLOAD resolves a name only against a loaded object's DT_SONAME or the
-    // exact string it was loaded with - and Valve's steamclient.so carries NO
-    // soname (verified on the current client), while Steam dlopens it by resolved
-    // path. The bare-name probe can therefore stay empty forever even though the
-    // module is mapped; retry with the absolute paths from /proc/self/maps. This
-    // is the same trap the Darwin side fixed by enumerating _dyld images.
+    // RTLD_NOLOAD matches only DT_SONAME or the exact load string; Valve's
+    // steamclient.so has NO soname (verified) and Steam dlopens it by resolved
+    // path, so the bare-name probe can stay empty forever. Retry with absolute
+    // paths from /proc/self/maps (same trap Darwin fixed via _dyld images).
     for (const std::string& path : MappedPathsNamed(name)) {
         if (ModuleHandle handle = dlopen(path.c_str(), RTLD_NOLOAD | RTLD_NOW)) {
             return handle;
