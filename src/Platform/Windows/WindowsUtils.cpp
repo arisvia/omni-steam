@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <atomic>
 #include <bcrypt.h>
+#include <chrono>
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
@@ -32,6 +33,13 @@ struct WatchState {
     std::atomic<bool> closed{false};
 };
 static std::shared_ptr<WatchState> g_watchState;
+
+// How long StopWatch waits for a cancelled watcher to publish `closed`.
+// Derivation, identical on all three backends: the watcher wakes after at most
+// one wait-period, re-checks cancel, breaks, then closes its handles - so the
+// worst case is one period plus the close. Twice the period covers that with
+// margin, and 500ms is slack for a scheduler stall or a slow close.
+constexpr auto kStopWaitBudget = std::chrono::milliseconds(2 * 200 + 500);
 
 void Http::SetAllowInsecureTls(bool allowed) {
     g_httpAllowInsecureTls.store(allowed, std::memory_order_relaxed);
@@ -149,8 +157,12 @@ void DirectoryWatch::StopWatch() {
         return;
     }
     state->cancel.store(true);
-    // Bounded: one wait-loop timeout plus the close loop, with generous slack.
-    for (int spin = 0; spin < 2000 && !state->closed.load(); ++spin) {
+    // Deadline, not a spin count: Sleep(1) rounds up to the system timer
+    // resolution (~15.6ms by default), so "2000 iterations of 1ms" actually
+    // waited ~31s on a hung watcher rather than the 2s the comment claimed.
+    // Budget: the 200ms wait timeout plus the handle-close loop, doubled.
+    const auto deadline = std::chrono::steady_clock::now() + kStopWaitBudget;
+    while (!state->closed.load() && std::chrono::steady_clock::now() < deadline) {
         Sleep(1);
     }
     if (g_watchState == state) {

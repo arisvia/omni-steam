@@ -30,6 +30,13 @@ struct WatchState {
     std::atomic<bool> closed{false};
 };
 std::shared_ptr<WatchState> g_watchState;
+
+// How long StopWatch waits for a cancelled watcher to publish `closed`.
+// Derivation, identical on all three backends: the watcher wakes after at most
+// one wait-period, re-checks cancel, breaks, then closes its descriptors - so
+// the worst case is one period plus the close. Twice the period covers that
+// with margin, and 500ms is slack for a scheduler stall or a slow close.
+constexpr auto kStopWaitBudget = std::chrono::milliseconds(2 * 1000 + 500);
 } // namespace
 
 bool DirectoryWatch::StartWatch(const std::vector<std::string>& directories, const Callback& onChange) {
@@ -168,8 +175,10 @@ void DirectoryWatch::StopWatch() {
         return;
     }
     state->cancel.store(true);
-    // Bounded: one kevent timeout (1s) plus the close loop, with slack.
-    for (int spin = 0; spin < 5000 && !state->closed.load(); ++spin) {
+    // Deadline, not a spin count: sleep_for(1ms) is rounded up to the system
+    // timer resolution, so a fixed iteration count is not a fixed duration.
+    const auto deadline = std::chrono::steady_clock::now() + kStopWaitBudget;
+    while (!state->closed.load() && std::chrono::steady_clock::now() < deadline) {
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
     if (g_watchState == state) {
