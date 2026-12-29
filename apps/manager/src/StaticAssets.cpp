@@ -326,6 +326,62 @@ const char* kRawIndexHtml = R"rawhtml(<!DOCTYPE html>
         }
         select { cursor: pointer; color-scheme: dark; }
         select option { background: #0f172a; color: var(--text-main); }
+        select.native-select-proxy {
+            position: absolute; width: 1px; height: 1px; opacity: 0; pointer-events: none;
+            margin: 0; padding: 0; border: 0; left: -9999px;
+        }
+
+        /* Custom liquid glass select */
+        .glass-select { position: relative; display: inline-block; flex-shrink: 0; }
+        .gs-trigger {
+            display: inline-flex; align-items: center; justify-content: space-between; gap: 10px;
+            width: 100%; min-width: 148px;
+            background: rgba(8, 15, 28, 0.68);
+            backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
+            border: 1px solid var(--border); color: var(--text-main);
+            border-radius: var(--radius-sm); padding: 9px 12px; font-size: 12.5px; font-weight: 600;
+            box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
+        }
+        .gs-trigger:hover:not(:disabled) { background: rgba(15, 25, 44, 0.82); border-color: var(--border-strong); transform: none; box-shadow: 0 0 0 1px rgba(56, 189, 248, 0.12); }
+        .gs-trigger.open {
+            border-color: rgba(56, 189, 248, 0.55);
+            background: rgba(12, 23, 42, 0.92);
+            box-shadow: 0 0 0 4px rgba(56, 189, 248, 0.1);
+        }
+        .gs-label { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: flex; align-items: center; gap: 7px; }
+        .gs-chevron { width: 14px; height: 14px; color: var(--text-muted); transition: transform 0.32s var(--ease-spring), color 0.2s ease; flex-shrink: 0; }
+        .gs-trigger.open .gs-chevron { transform: rotate(180deg); color: var(--primary); }
+        .gs-menu {
+            position: fixed; z-index: 1500;
+            min-width: 148px; width: 160px; max-width: 260px;
+            padding: 6px; border-radius: 15px;
+            background: linear-gradient(155deg, rgba(24, 36, 60, 0.88), rgba(11, 19, 34, 0.94));
+            backdrop-filter: blur(32px) saturate(180%); -webkit-backdrop-filter: blur(32px) saturate(180%);
+            border: 1px solid rgba(255, 255, 255, 0.14);
+            box-shadow: 0 20px 50px -12px rgba(0, 0, 0, 0.78), 0 0 0 1px rgba(56, 189, 248, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.1);
+            display: none; flex-direction: column; gap: 3px;
+            transform-origin: top center;
+        }
+        .gs-menu.open { display: flex; animation: menuPop 0.28s var(--ease-spring) both; }
+        @keyframes menuPop {
+            from { opacity: 0; transform: translateY(-6px) scale(0.95); }
+            to { opacity: 1; transform: translateY(0) scale(1); }
+        }
+        .gs-option {
+            width: 100%; padding: 8px 11px; border-radius: 10px; border: 1px solid transparent;
+            background: transparent; color: var(--text-muted); font-size: 12.5px; font-weight: 600;
+            justify-content: space-between; text-align: left; box-shadow: none;
+        }
+        .gs-option:hover, .gs-option.focused:not(:disabled) {
+            background: rgba(56, 189, 248, 0.1); color: var(--text-main); transform: none;
+            box-shadow: none; border-color: rgba(56, 189, 248, 0.15);
+        }
+        .gs-option.selected {
+            background: linear-gradient(90deg, rgba(56, 189, 248, 0.18), rgba(99, 102, 241, 0.12));
+            border-color: rgba(56, 189, 248, 0.28); color: #e0f2fe;
+        }
+        .gs-check { width: 14px; height: 14px; opacity: 0; color: #7dd3fc; flex-shrink: 0; transition: opacity 0.2s ease; }
+        .gs-option.selected .gs-check { opacity: 1; }
         input::placeholder { color: #52607a; }
         select:hover, input:hover { border-color: var(--border-strong); }
         select:focus, input[type="text"]:focus, input[type="password"]:focus {
@@ -749,8 +805,8 @@ const char* kRawIndexHtml = R"rawhtml(<!DOCTYPE html>
                 <div class="search-bar">
                     <select id="regionSelect" title="Steam Store Region">
                         <option value="US" selected>🌐 Global (US)</option>
-                        <option value="HK">🇭🇰 HK</option>
-                        <option value="CN">🇨🇳 CN</option>
+                        <option value="HK">Hong Kong (HK)</option>
+                        <option value="CN">China (CN)</option>
                     </select>
                     <input type="text" id="queryInput" placeholder="输入游戏名称或 AppID..." onkeydown="handleSearchKey(event)">
                     <button class="btn-primary" id="searchBtn" onclick="searchGames()" style="min-width:86px;">
@@ -2003,7 +2059,123 @@ const char* kRawIndexHtml = R"rawhtml(<!DOCTYPE html>
             }, { passive: true });
         })();
 
+        function enhanceGlassSelects() {
+            const chevron = '<svg class="gs-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>';
+            const checkIcon = '<svg class="gs-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>';
+            document.querySelectorAll('select').forEach(sel => {
+                if (sel.dataset.glassified) return;
+                sel.dataset.glassified = '1';
+                sel.classList.add('native-select-proxy');
+                sel.tabIndex = -1;
+
+                const wrap = document.createElement('div');
+                wrap.className = 'glass-select';
+                wrap.style.width = sel.id === 'regionSelect' ? '148px' : '176px';
+                sel.parentNode.insertBefore(wrap, sel);
+                wrap.appendChild(sel);
+
+                const trigger = document.createElement('button');
+                trigger.type = 'button';
+                trigger.className = 'gs-trigger';
+                trigger.id = sel.id + 'GlassBtn';
+                trigger.setAttribute('aria-haspopup', 'listbox');
+                trigger.setAttribute('aria-expanded', 'false');
+                trigger.innerHTML = `<span class="gs-label"></span>${chevron}`;
+                wrap.appendChild(trigger);
+
+                const menu = document.createElement('div');
+                menu.className = 'gs-menu';
+                menu.setAttribute('role', 'listbox');
+                document.body.appendChild(menu);
+
+                let focusIdx = -1;
+                const positionMenu = () => {
+                    const r = trigger.getBoundingClientRect();
+                    menu.style.left = Math.max(8, Math.min(r.left, window.innerWidth - menu.offsetWidth - 8)) + 'px';
+                    const belowSpace = window.innerHeight - r.bottom;
+                    menu.style.top = (belowSpace < menu.offsetHeight + 16 && r.top > menu.offsetHeight + 12)
+                        ? (r.top - menu.offsetHeight - 7) + 'px'
+                        : (r.bottom + 7) + 'px';
+                    menu.style.minWidth = r.width + 'px';
+                };
+                const sync = () => {
+                    const opt = sel.options[sel.selectedIndex];
+                    trigger.querySelector('.gs-label').textContent = opt ? opt.textContent : '';
+                    trigger.disabled = sel.disabled;
+                    menu.querySelectorAll('.gs-option').forEach((b, i) => {
+                        b.classList.toggle('selected', i === sel.selectedIndex);
+                        b.setAttribute('aria-selected', i === sel.selectedIndex ? 'true' : 'false');
+                    });
+                };
+                const renderOptions = () => {
+                    menu.innerHTML = '';
+                    Array.from(sel.options).forEach((opt, idx) => {
+                        const b = document.createElement('button');
+                        b.type = 'button';
+                        b.className = 'gs-option';
+                        b.setAttribute('role', 'option');
+                        b.innerHTML = `<span>${escapeHtml(opt.textContent)}</span>${checkIcon}`;
+                        b.addEventListener('click', (e) => {
+                            e.stopPropagation();
+                            sel.selectedIndex = idx;
+                            sync();
+                            sel.dispatchEvent(new Event('change', { bubbles: true }));
+                            close();
+                            trigger.focus();
+                        });
+                        menu.appendChild(b);
+                    });
+                    sync();
+                };
+                const highlightFocus = () => {
+                    menu.querySelectorAll('.gs-option').forEach((b, i) => b.classList.toggle('focused', i === focusIdx));
+                };
+                const open = () => {
+                    document.querySelectorAll('.gs-menu.open').forEach(m => { if (m !== menu) m.classList.remove('open'); });
+                    document.querySelectorAll('.gs-trigger.open').forEach(t => { if (t !== trigger) { t.classList.remove('open'); t.setAttribute('aria-expanded', 'false'); } });
+                    menu.classList.add('open');
+                    trigger.classList.add('open');
+                    trigger.setAttribute('aria-expanded', 'true');
+                    positionMenu();
+                    focusIdx = sel.selectedIndex;
+                    highlightFocus();
+                };
+                const close = () => {
+                    menu.classList.remove('open');
+                    trigger.classList.remove('open');
+                    trigger.setAttribute('aria-expanded', 'false');
+                    focusIdx = -1;
+                    highlightFocus();
+                };
+                trigger.addEventListener('click', (e) => {
+                    e.stopPropagation();
+                    menu.classList.contains('open') ? close() : open();
+                });
+                window.addEventListener('resize', () => { if (menu.classList.contains('open')) positionMenu(); });
+                window.addEventListener('scroll', () => { if (menu.classList.contains('open')) positionMenu(); }, true);
+                trigger.addEventListener('keydown', (e) => {
+                    const isOpen = menu.classList.contains('open');
+                    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+                        e.preventDefault();
+                        if (!isOpen) { open(); return; }
+                        focusIdx = (focusIdx + (e.key === 'ArrowDown' ? 1 : -1) + sel.options.length) % sel.options.length;
+                        highlightFocus();
+                    } else if (e.key === 'Enter' && isOpen) {
+                        e.preventDefault();
+                        if (focusIdx >= 0) menu.querySelectorAll('.gs-option')[focusIdx].click();
+                    } else if (e.key === 'Escape' && isOpen) {
+                        e.stopPropagation();
+                        close();
+                    }
+                });
+                document.addEventListener('click', (e) => { if (!wrap.contains(e.target)) close(); });
+                sel.addEventListener('change', sync);
+                renderOptions();
+            });
+        }
+
         applyLanguage();
+        enhanceGlassSelects();
         loadScripts();
         fetchStatus();
         setInterval(fetchStatus, 3000);
