@@ -44,8 +44,106 @@ struct DepotKeyRecord {
 std::mutex g_storeMutex;
 bool g_initialized = false;
 std::vector<DepotKeyRecord> g_records;
+// Count from the last base binary loaded (before overlay/config.vdf additions),
+// so a local overlay never causes a slightly smaller remote DB to be ignored.
+size_t g_baseRecordCount = 0;
 
 constexpr uint32_t kMaxRecordCount = 5000000;
+
+void MergeBatchRecords(std::vector<DepotKeyRecord> incoming, bool overwrite, size_t* addedOut) {
+    if (incoming.empty())
+        return;
+    std::sort(incoming.begin(), incoming.end(),
+              [](const DepotKeyRecord& a, const DepotKeyRecord& b) { return a.depot_id < b.depot_id; });
+
+    std::vector<DepotKeyRecord> merged;
+    merged.reserve(g_records.size() + incoming.size());
+    auto addIt = incoming.begin();
+    const auto addEnd = incoming.end();
+    for (const auto& existing : g_records) {
+        // Group duplicate depot_ids in incoming before existing:
+        while (addIt != addEnd && addIt->depot_id < existing.depot_id) {
+            const auto depotId = addIt->depot_id;
+            merged.push_back(*addIt++);
+            while (addIt != addEnd && addIt->depot_id == depotId) {
+                if (overwrite)
+                    merged.back() = *addIt;
+                ++addIt;
+            }
+        }
+        const DepotKeyRecord* chosen = &existing;
+        while (addIt != addEnd && addIt->depot_id == existing.depot_id) {
+            if (overwrite) {
+                chosen = &(*addIt);
+            }
+            ++addIt;
+        }
+        merged.push_back(*chosen);
+    }
+    while (addIt != addEnd) {
+        const auto depotId = addIt->depot_id;
+        merged.push_back(*addIt++);
+        while (addIt != addEnd && addIt->depot_id == depotId) {
+            if (overwrite)
+                merged.back() = *addIt;
+            ++addIt;
+        }
+    }
+    if (addedOut) {
+        const size_t oldCount = g_records.size();
+        *addedOut = merged.size() > oldCount ? (merged.size() - oldCount) : 0;
+    }
+    g_records.swap(merged);
+}
+
+// Local overlay survives remote depotkeys.bin refreshes. Written by
+// tools/depot_key_sync.py --local-overlay (or the user directly) into the
+// cache directory next to depotkeys.bin (or Steam root).
+bool ImportKeysFromLocalOverlay(const std::string& cacheDir, const std::string& baseBinPath = "") {
+    std::vector<std::string> candidates = {
+        (fs::path(cacheDir) / "depotkeys_local.bin").generic_string(),
+        (fs::path(OmniPlatform::Paths::GetSteamInstallPath()) / "depotkeys_local.bin").generic_string(),
+    };
+    if (!baseBinPath.empty()) {
+        const std::string sibling = (fs::path(baseBinPath).parent_path() / "depotkeys_local.bin").generic_string();
+        candidates.insert(candidates.begin(), sibling);
+    }
+    bool applied = false;
+    for (const auto& path : candidates) {
+        std::error_code ec;
+        if (path.empty() || !fs::is_regular_file(path, ec) || ec)
+            continue;
+        std::ifstream in(path, std::ios::binary | std::ios::ate);
+        if (!in)
+            continue;
+        const auto fileSize = in.tellg();
+        if (fileSize < static_cast<std::streamsize>(sizeof(DepotKeyHeader)) ||
+            fileSize >
+                static_cast<std::streamsize>((sizeof(DepotKeyHeader)) + kMaxRecordCount * sizeof(DepotKeyRecord))) {
+            continue;
+        }
+        in.seekg(0, std::ios::beg);
+        std::vector<uint8_t> buffer(static_cast<size_t>(fileSize));
+        if (!in.read(reinterpret_cast<char*>(buffer.data()), fileSize))
+            continue;
+
+        const auto* header = reinterpret_cast<const DepotKeyHeader*>(buffer.data());
+        const uint64_t expectedSize =
+            sizeof(DepotKeyHeader) + static_cast<uint64_t>(header->count) * sizeof(DepotKeyRecord);
+        if (header->magic != kOmkyMagic || header->version != kCurrentVersion || header->count > kMaxRecordCount ||
+            expectedSize != buffer.size()) {
+            spdlog::warn("DepotKeyStore: Ignoring malformed local overlay {}", path);
+            continue;
+        }
+        const auto* recs = reinterpret_cast<const DepotKeyRecord*>(buffer.data() + sizeof(DepotKeyHeader));
+        std::vector<DepotKeyRecord> batch(recs, recs + header->count);
+        MergeBatchRecords(std::move(batch), /*overwrite=*/true, nullptr);
+        spdlog::info("DepotKeyStore: Applied {} keys from local overlay ({})", header->count, path);
+        applied = true;
+        break; // first valid overlay wins
+    }
+    return applied;
+}
 
 bool ParseBinaryContent(const uint8_t* data, size_t size) {
     if (size < sizeof(DepotKeyHeader)) {
@@ -102,6 +200,7 @@ void ImportKeysFromConfigVdf() {
     uint32_t currentDepotId = 0;
     size_t imported = 0;
 
+    std::vector<DepotKeyRecord> pending;
     while (std::getline(in, line)) {
         std::smatch m;
         if (std::regex_search(line, m, keyRegex)) {
@@ -109,15 +208,10 @@ void ImportKeysFromConfigVdf() {
                 std::string keyHex = m[1].str();
                 auto keyBytes = OmniPlatform::Encoding::HexToBytes(keyHex);
                 if (keyBytes.size() == 32) {
-                    auto it = std::lower_bound(g_records.begin(), g_records.end(), currentDepotId,
-                                               [](const DepotKeyRecord& r, uint32_t id) { return r.depot_id < id; });
-                    if (it == g_records.end() || it->depot_id != currentDepotId) {
-                        DepotKeyRecord rec;
-                        rec.depot_id = currentDepotId;
-                        std::memcpy(rec.key, keyBytes.data(), 32);
-                        g_records.insert(it, rec);
-                        imported++;
-                    }
+                    DepotKeyRecord rec;
+                    rec.depot_id = currentDepotId;
+                    std::memcpy(rec.key, keyBytes.data(), 32);
+                    pending.push_back(rec);
                 }
             }
         } else if (std::regex_search(line, m, depotRegex)) {
@@ -128,6 +222,7 @@ void ImportKeysFromConfigVdf() {
             }
         }
     }
+    MergeBatchRecords(std::move(pending), /*overwrite=*/false, &imported);
     if (imported > 0) {
         spdlog::info("DepotKeyStore: Imported {} additional keys from local Steam config.vdf", imported);
     }
@@ -140,12 +235,14 @@ void ImportKeysFromConfigVdf() {
 // when every mirror failed. storeLockHeld: cold start already holds
 // g_storeMutex; the background thread must take it around the record swap.
 bool FetchAndApplyRemoteKeys(size_t minCount, const std::string& targetCacheFile, bool storeLockHeld) {
+    // fastly/gcore measured far more responsive in mainland CN where
+    // cdn.jsdelivr.net often times out and takes its 6s budget with it.
     const std::vector<std::string> remoteUrls = {
-        OmniEndpoints::GitHub::kDepotKeysJsDelivr, OmniEndpoints::GitHub::kDepotKeysFastly,
-        OmniEndpoints::GitHub::kDepotKeysGcore, OmniEndpoints::GitHub::kDepotKeysBin};
+        OmniEndpoints::GitHub::kDepotKeysFastly, OmniEndpoints::GitHub::kDepotKeysGcore,
+        OmniEndpoints::GitHub::kDepotKeysJsDelivr, OmniEndpoints::GitHub::kDepotKeysBin};
 
     for (const auto& url : remoteUrls) {
-        auto resp = OmniPlatform::Http::Get(url, 6000);
+        auto resp = OmniPlatform::Http::Get(url, 10000);
         if (resp.statusCode != 200 || resp.body.empty())
             continue;
         std::string rejection;
@@ -170,7 +267,9 @@ bool FetchAndApplyRemoteKeys(size_t minCount, const std::string& targetCacheFile
                 lock.lock();
             if (!ParseBinaryContent(rawData, resp.body.size()))
                 return true;
+            g_baseRecordCount = g_records.size();
             ImportKeysFromConfigVdf(); // ParseBinaryContent resets g_records - re-apply local keys
+            ImportKeysFromLocalOverlay(fs::path(targetCacheFile).parent_path().generic_string());
             spdlog::info("DepotKeyStore: Loaded {} depot keys from {}", g_records.size(), url);
         }
         try {
@@ -194,8 +293,8 @@ bool FetchAndApplyRemoteKeys(size_t minCount, const std::string& targetCacheFile
 // manager CLI, never the injected core, so no DLL-unload abort (cf. 5160120).
 //
 // `done` is published by the worker so Shutdown() can wait with a deadline.
-// A plain join() cannot: up to four CDN mirrors at 6s each would stall every
-// CLI exit path for up to 24s on an unreachable mirror set.
+// A plain join() cannot: unreachable mirrors at 10s each would stall every
+// CLI exit path for 40s+ on an unreachable mirror set.
 struct BackgroundRefresh {
     std::thread worker;
     std::shared_ptr<std::atomic<bool>> done;
@@ -203,9 +302,10 @@ struct BackgroundRefresh {
 std::mutex g_backgroundMutex;
 std::unique_ptr<BackgroundRefresh> g_background;
 
-// Shutdown() wait budget: one mirror attempt (6s) plus the record swap; past
-// that the worker is abandoned rather than holding up process exit.
-constexpr auto kShutdownWaitBudget = std::chrono::seconds(10);
+// Shutdown() wait budget covers two worst-case mirror attempts (10s each) plus
+// the 5s checksum sidecar request and record swap. Never detach a worker that
+// still mutates g_records during static destruction (crashed 176k DB teardown).
+constexpr auto kShutdownWaitBudget = std::chrono::seconds(25);
 
 // Called by Initialize with g_storeMutex held: must not join or wait - the
 // previous refresh takes that lock around its record swap (deadlock). Only the
@@ -284,6 +384,7 @@ void DepotKeyStore::Initialize(const std::string& binFilePath) {
     // 1. Load from cache or sibling directory if present
     bool loadedFromCache = false;
     size_t localCount = 0;
+    std::string loadedBasePath;
     for (const auto& p : searchPaths) {
         std::error_code ec;
         if (!p.empty() && fs::is_regular_file(p, ec) && !ec) {
@@ -297,9 +398,11 @@ void DepotKeyStore::Initialize(const std::string& binFilePath) {
                 std::vector<uint8_t> buffer(static_cast<size_t>(fileSize));
                 if (inFile.read(reinterpret_cast<char*>(buffer.data()), fileSize)) {
                     if (ParseBinaryContent(buffer.data(), buffer.size())) {
-                        localCount = g_records.size();
+                        g_baseRecordCount = g_records.size();
+                        localCount = g_baseRecordCount;
                         loadedFromCache = true;
                         spdlog::info("DepotKeyStore: Loaded {} depot keys from binary ({})", localCount, p);
+                        loadedBasePath = p;
                         break;
                     }
                 }
@@ -310,9 +413,18 @@ void DepotKeyStore::Initialize(const std::string& binFilePath) {
     // 2. If local cache was loaded, trigger non-blocking async background update and return immediately
     if (loadedFromCache && localCount > 0) {
         ImportKeysFromConfigVdf();
+        ImportKeysFromLocalOverlay(cacheDir, loadedBasePath);
         spdlog::info("DepotKeyStore: Initialization completed with {} active depot keys from local cache.",
                      g_records.size());
-        TriggerAsyncBackgroundUpdate(localCount, targetCacheFile);
+        // Explicit non-default bin path (tests/tools) still merges overlay in
+        // memory without kicking off a CDN refresh into the user's cache dir.
+        std::error_code canonEc1, canonEc2;
+        const auto normLoaded = fs::weakly_canonical(loadedBasePath, canonEc1).lexically_normal().generic_string();
+        const auto normTarget = fs::weakly_canonical(targetCacheFile, canonEc2).lexically_normal().generic_string();
+        const bool isCustomBaseFile = !loadedBasePath.empty() && !canonEc1 && !canonEc2 && normLoaded != normTarget;
+        if (!isCustomBaseFile) {
+            TriggerAsyncBackgroundUpdate(localCount, targetCacheFile);
+        }
         return;
     }
 
@@ -321,9 +433,11 @@ void DepotKeyStore::Initialize(const std::string& binFilePath) {
     if (!remoteUpdated) {
         spdlog::warn("DepotKeyStore: No local cache found at {} and all remote CDN mirrors unreachable",
                      targetCacheFile);
+        g_baseRecordCount = g_records.size();
     }
 
     ImportKeysFromConfigVdf();
+    ImportKeysFromLocalOverlay(cacheDir);
     spdlog::info("DepotKeyStore: Initialization completed with {} active depot keys.", g_records.size());
 }
 std::string DepotKeyStore::GetKeyForDepot(uint32_t depotId) {

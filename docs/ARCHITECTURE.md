@@ -116,7 +116,7 @@
 ├─ plugins/decky-omnisteam/  Steam Deck Decky Loader 插件
 ├─ scripts/                  Linux/SteamOS 安装与启动脚本
 ├─ tests/                    二十三个 CTest 套件（见 TESTING.md）
-├─ tools/                    check_code.py 质检、depot_key_tool.py / process_issue_key.py 密钥工具、
+├─ tools/                    check_code.py 质检、depot_key_sync.py（独立密钥采集/导入合并工具）/ depot_key_tool.py / process_issue_key.py、
 │                            harvest_signatures.py / derive_signatures.py / validate_signatures.py 签名采集/派生/校验、
 │                            sync_upstream_patterns.py 上游锚点同步
 └─ source/                   上游参考源码（仅本地参考，不入库/不参与构建）

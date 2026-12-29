@@ -2,12 +2,24 @@ name: Sync and Process Depot Keys
 
 on:
   schedule:
-    # Every Sunday 02:00 UTC - sync upstream keys and refresh single-commit data branch
-    - cron: '0 2 * * 0'
+    # Every day 02:00 UTC - harvest incremental depot keys (ManifestHub3 + 3a.lol) and refresh data branch
+    - cron: '0 2 * * *'
   workflow_dispatch:
     inputs:
+      sources:
+        description: 'Sources to harvest (comma-separated: maniluahub,3alol)'
+        required: false
+        default: 'maniluahub,3alol'
+      maniluahub_max_apps:
+        description: 'Max changed ManifestHub3 apps per run (0 = skip)'
+        required: false
+        default: '3000'
+      three_a_max_topics:
+        description: 'Max 3a.lol topics to scan per run'
+        required: false
+        default: '120'
       upstream_urls:
-        description: 'Space-separated external key sources (JSON / VDF / KV)'
+        description: 'Optional space-separated external key sources (JSON / VDF / KV)'
         required: false
         default: ''
   issues:
@@ -49,6 +61,10 @@ jobs:
           if git show-ref --verify --quiet refs/heads/data; then
             git checkout data -- signatures/ 2>/dev/null || true
             git checkout data -- depotkeys.bin 2>/dev/null || true
+            # Restore persisted harvest state via git show (does not touch index,
+            # so `git status --porcelain` only reflects genuine key updates)
+            mkdir -p .cache/depot_harvest
+            git show data:depot_harvest_state.json > .cache/depot_harvest/manifesthub3_state.json 2>/dev/null || true
           fi
           if [ ! -f depotkeys.bin ]; then
             echo "Fetching depotkeys.bin baseline from CDN..."
@@ -62,11 +78,43 @@ jobs:
         if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
         env:
           UPSTREAM_URLS: ${{ inputs.upstream_urls }}
+          OMNISTEAM_3A_USER: ${{ secrets.THREE_A_USER }}
+          OMNISTEAM_3A_PASS: ${{ secrets.THREE_A_PASS }}
+          INPUT_SOURCES: ${{ inputs.sources }}
+          INPUT_MH_MAX: ${{ inputs.maniluahub_max_apps }}
+          INPUT_3A_TOPICS: ${{ inputs.three_a_max_topics }}
         run: |
-          SOURCES="$UPSTREAM_URLS"
-          python tools/depot_key_tool.py merge_sources depotkeys.bin $SOURCES > /tmp/sync_output.txt
-          cat /tmp/sync_output.txt
-          MODIFIED=$(git status --porcelain depotkeys.bin | wc -l)
+          # Initialize git safe.directory so ManifestHub3 partial clone inside .cache works cleanly
+          git config --global --add safe.directory "*"
+
+          SOURCES="${INPUT_SOURCES:-maniluahub,3alol}"
+          MH_MAX="${INPUT_MH_MAX:-3000}"
+          TOPICS_3A="${INPUT_3A_TOPICS:-120}"
+
+          EXTRA_ARGS=()
+          if [ -n "$UPSTREAM_URLS" ]; then
+            python tools/depot_key_tool.py merge_sources depotkeys.bin $UPSTREAM_URLS || true
+          fi
+
+          # Run the unified harvester (works even without 3a secrets: falls back to public posts)
+          python tools/depot_key_sync.py sync \
+            --output depotkeys.bin \
+            --cache-dir .cache/depot_harvest \
+            --sources "$SOURCES" \
+            --maniluahub-max-apps "$MH_MAX" \
+            --3a-max-topics "$TOPICS_3A" \
+            --3a-after "$(date -u -d '14 days ago' +%Y-%m-%d)" || true
+
+          if [ -f .cache/depot_harvest/manifesthub3_state.json ]; then
+            cp .cache/depot_harvest/manifesthub3_state.json depot_harvest_state.json
+          fi
+
+          # Ensure sha256 sidecar is generated and fresh for DepotKeyStore's checksum verifier
+          if [ -f depotkeys.bin ]; then
+            sha256sum depotkeys.bin | awk '{print $1}' > depotkeys.bin.sha256
+          fi
+
+          MODIFIED=$(git status --porcelain depotkeys.bin depotkeys.bin.sha256 depot_harvest_state.json | wc -l)
           echo "modified=$MODIFIED" >> $GITHUB_OUTPUT
 
       - name: Save Issue Content
@@ -96,8 +144,9 @@ jobs:
 
       - name: Force Push to Clean Single-Commit data Branch
         if: |
-          (steps.sync_upstream.outputs.modified != '0' && steps.sync_upstream.outputs.modified != '') ||
-          steps.process_key.outputs.result == 'MERGED'
+          always() && !cancelled() &&
+          ((steps.sync_upstream.outputs.modified != '0' && steps.sync_upstream.outputs.modified != '') ||
+          steps.process_key.outputs.result == 'MERGED')
         env:
           RESULT: ${{ steps.process_key.outputs.result }}
           DEPOT_ID: ${{ steps.process_key.outputs.depot_id }}
@@ -115,6 +164,12 @@ jobs:
           git checkout --orphan data-squashed
           git rm -rf --cached . > /dev/null 2>&1 || true
           git add -f depotkeys.bin
+          if [ -f depotkeys.bin.sha256 ]; then
+            git add -f depotkeys.bin.sha256
+          fi
+          if [ -f depot_harvest_state.json ]; then
+            git add -f depot_harvest_state.json
+          fi
           if [ -d signatures ]; then
             git add -f signatures/
           fi

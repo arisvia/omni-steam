@@ -105,6 +105,18 @@ omnisteam autostart on|off|status  # 开机自启动登录项管理
 配置文件为 TOML（参考 `omnisteam.example.toml`）：日志级别、Manifest 上游选择
 （omnisteam / opensteamtool / wudrm / steamrun / 自定义 URL）、DLC 自动发现开关、Lua 目录、WebDAV 凭据。
 
+### 维护 Depot 密钥库（独立单文件工具）
+
+`tools/depot_key_sync.py` 是**零第三方依赖的独立脚本**（自带 OMKY v1 打包/解包），本地与 GitHub Actions 共用：
+仓库内 `data` 分支每日自动运行并发布 `depotkeys.bin` 与 `depotkeys.bin.sha256`。
+
+- **在线采集并合并到本机叠加层**（不会被远端更新覆盖）：
+  `OMNISTEAM_3A_USER=<账号> OMNISTEAM_3A_PASS=<密码> python tools/depot_key_sync.py sync --output "$LOCALAPPDATA/OmniSteam/cache/depotkeys.bin" --local-overlay-output "$LOCALAPPDATA/OmniSteam/cache/depotkeys_local.bin"`
+- **手动导入本地 `.lua` / `.vdf` / `.json` / `.zip` 文件或文件夹**（例如从网盘链接下载的单个 lua 脚本）：
+  `python tools/depot_key_sync.py import /path/to/lua_files --local-overlay`
+- **只同步增量上游镜像或测试 3a 登录**：支持 `--sources maniluahub,3alol`、`validate-3a` 子命令，见 `python tools/depot_key_sync.py --help`。
+  叠加层 `%LOCALAPPDATA%/OmniSteam/cache/depotkeys_local.bin` 会在 Manager 启动及远端刷新后自动叠加生效。
+
 ---
 
 ## 文档索引

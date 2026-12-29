@@ -635,6 +635,12 @@ jobs:
           if [ -f depotkeys.bin ]; then
             git add -f depotkeys.bin
           fi
+          if [ -f depotkeys.bin.sha256 ]; then
+            git add -f depotkeys.bin.sha256
+          fi
+          if [ -f depot_harvest_state.json ]; then
+            git add -f depot_harvest_state.json
+          fi
           git commit -m "chore(signatures): update harvested client signatures [skip ci]"
           git branch -D data 2>/dev/null || true
           git branch -m data

@@ -101,10 +101,61 @@ void TestDepotKeyStore() {
     std::cout << "[PASS] TestDepotKeyStore (Binary format loaded & Depot 1 verified)\n";
 }
 
+void TestDepotKeyLocalOverlay() {
+    ScopedTempDir tempDir("test_omnisteam_depot_overlay");
+    const fs::path baseBin = tempDir.path() / "base_depotkeys.bin";
+    const fs::path overlayBin = tempDir.path() / "depotkeys_local.bin";
+
+    auto writeOmky = [](const fs::path& p, const std::vector<std::pair<uint32_t, uint8_t>>& entries) {
+        std::ofstream out(p, std::ios::binary | std::ios::trunc);
+        auto writeU32 = [&](uint32_t v) { out.write(reinterpret_cast<const char*>(&v), 4); };
+        writeU32(0x594B4D4F);
+        writeU32(1);
+        writeU32(static_cast<uint32_t>(entries.size()));
+        for (const auto& [id, fill] : entries) {
+            writeU32(id);
+            uint8_t key[32];
+            for (int i = 0; i < 32; ++i)
+                key[i] = static_cast<uint8_t>(fill + i);
+            out.write(reinterpret_cast<const char*>(key), 32);
+        }
+    };
+
+    writeOmky(baseBin, {{367520, 0x11}, {367521, 0x22}});
+    writeOmky(overlayBin, {{367520, 0xAA}, {4999999, 0x33}});
+
+    Manager::DepotKeyStore::Initialize(baseBin.generic_string());
+
+    // Overlay must override depot 367520's key and add depot 4999999,
+    // while leaving untouched depot 367521 intact.
+    std::string k367520 = Manager::DepotKeyStore::GetKeyForDepot(367520);
+    std::string k367521 = Manager::DepotKeyStore::GetKeyForDepot(367521);
+    std::string k4999999 = Manager::DepotKeyStore::GetKeyForDepot(4999999);
+
+    std::vector<uint8_t> expected367520(32);
+    for (int i = 0; i < 32; ++i)
+        expected367520[i] = static_cast<uint8_t>(0xAA + i);
+    std::string expectedHex;
+    const char* hexChars = "0123456789abcdef";
+    for (uint8_t b : expected367520) {
+        expectedHex.push_back(hexChars[b >> 4]);
+        expectedHex.push_back(hexChars[b & 0xF]);
+    }
+
+    OMNI_CHECK(k367520 == expectedHex);
+    OMNI_CHECK(!k367521.empty());
+    OMNI_CHECK(!k4999999.empty());
+    // Local config.vdf may also contribute a few extra keys, so assert >= 3.
+    OMNI_CHECK(Manager::DepotKeyStore::Count() >= 3);
+
+    std::cout << "[PASS] TestDepotKeyLocalOverlay\n";
+}
+
 int main() {
     std::cout << "Running OmniSteam DepotKeyStore Tests...\n";
     TestDepotKeyStoreInvalidPaths();
     TestDepotKeyStore();
+    TestDepotKeyLocalOverlay();
     // Join the background refresh before returning: it rewrites the global
     // record vector, and letting it run into static destruction segfaulted
     // once the database grew to ~176k entries.
