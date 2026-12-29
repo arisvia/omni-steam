@@ -319,7 +319,12 @@ class ManifestHub3Harvester:
                 if branch.isdigit():
                     current[branch] = parts[0]
 
-        state = json.loads(self.state_file.read_text(encoding="utf-8")) if self.state_file.exists() else {}
+        state = {}
+        if self.state_file.exists() and self.state_file.stat().st_size > 0:
+            try:
+                state = json.loads(self.state_file.read_text(encoding="utf-8"))
+            except Exception:
+                state = {}
         seen_shas: Dict[str, str] = state.get("branch_shas", {})
         changed = [aid for aid, sha in current.items() if seen_shas.get(aid) != sha]
         changed.sort(key=int, reverse=True)  # newest AppIDs first

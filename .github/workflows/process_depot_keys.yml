@@ -61,10 +61,12 @@ jobs:
           if git show-ref --verify --quiet refs/heads/data; then
             git checkout data -- signatures/ 2>/dev/null || true
             git checkout data -- depotkeys.bin 2>/dev/null || true
-            # Restore persisted harvest state via git show (does not touch index,
-            # so `git status --porcelain` only reflects genuine key updates)
+            # Restore persisted harvest state via git show ONLY when the blob
+            # actually exists (plain `>` would create a 0-byte file on failure).
             mkdir -p .cache/depot_harvest
-            git show data:depot_harvest_state.json > .cache/depot_harvest/manifesthub3_state.json 2>/dev/null || true
+            if git cat-file -e data:depot_harvest_state.json 2>/dev/null; then
+              git show data:depot_harvest_state.json > .cache/depot_harvest/manifesthub3_state.json
+            fi
           fi
           if [ ! -f depotkeys.bin ]; then
             echo "Fetching depotkeys.bin baseline from CDN..."
@@ -103,7 +105,7 @@ jobs:
             --sources "$SOURCES" \
             --maniluahub-max-apps "$MH_MAX" \
             --3a-max-topics "$TOPICS_3A" \
-            --3a-after "$(date -u -d '14 days ago' +%Y-%m-%d)" || true
+            --3a-after "$(date -u -d '14 days ago' +%Y-%m-%d)"
 
           if [ -f .cache/depot_harvest/manifesthub3_state.json ]; then
             cp .cache/depot_harvest/manifesthub3_state.json depot_harvest_state.json
