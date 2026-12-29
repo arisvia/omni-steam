@@ -328,17 +328,26 @@ def validate(img: Image, anchor_map: dict) -> tuple[int, int]:
                 # than skip because the string tier already found the target.
                 app, app_details = derive_app_data(simg, {})
                 rva_hex = app.get("GetOrAddAppData", {}).get("rva")
+                cands = [d for d in app_details if "candidate" in d]
+                proven = [d for d in cands if d.get("proven")]
                 if rva_hex is None:
-                    print(f"[validate] {img.path.name}: {label} n/a (dual anchor not unique)")
+                    why = (app_details[-1].get("reason") if cands else
+                           "dual anchor not unique")
+                    print(f"[validate] {img.path.name}: {label} n/a ({why})")
                     continue
-                abi = next((d for d in app_details if "abi" in d), {})
                 checked += 1
-                if abi.get("proven"):
-                    print(f"[validate] {img.path.name}: {label} OK ({rva_hex}, {abi.get('evidence')})")
+                # The tier collapses a clone set by ABI, so `proven` is already
+                # established for the published RVA; re-assert it explicitly
+                # rather than trusting the tier's own survivor count.
+                win = next((d for d in proven if d["candidate"] == rva_hex), None)
+                if win is not None and len(proven) == 1:
+                    print(f"[validate] {img.path.name}: {label} OK "
+                          f"({rva_hex}, {win.get('evidence')}, "
+                          f"{len(cands)} candidate(s) discriminated by ABI)")
                 else:
                     print(
                         f"[validate] {img.path.name}: {label} MISMATCH "
-                        f"rva={rva_hex} abi={abi.get('evidence')}",
+                        f"rva={rva_hex} proven={len(proven)} candidates={len(cands)}",
                         file=sys.stderr,
                     )
                     failed += 1

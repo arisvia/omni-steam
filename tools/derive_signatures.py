@@ -2021,6 +2021,18 @@ def ui_fill_call_targets(img: Image, caller_rva: int, md_x86, md_arm) -> set[int
 APP_DATA_NAME_PROBE = "GetOrAddAppData"
 APP_DATA_ASSERT_PROBE = "unAppID != k_uAppIdInvalid"
 
+# 32-bit GPR -> its byte-width alias. Both spellings occur as an arg3 holder:
+# legacy `mov ebx, edx` and the `mov r12d, edx` GCC/Clang pick when rbx is
+# already taken. An earlier version matched on `endswith("d")`, which only
+# covers the r12d spelling - every legacy-register build read as "arg3 never
+# copied" and was silently vetoed.
+GPR32 = {
+    "eax": "al", "ebx": "bl", "ecx": "cl", "edx": "dl",
+    "esi": "sil", "edi": "dil", "ebp": "bpl", "esp": "spl",
+    "r8d": "r8b", "r9d": "r9b", "r10d": "r10b", "r11d": "r11b",
+    "r12d": "r12b", "r13d": "r13b", "r14d": "r14b", "r15d": "r15b",
+}
+
 
 def _arg3_is_bool(img: Image, rva: int, md_x86, md_arm) -> tuple[bool, str]:
     """Whether arg3 is consumed at byte width, as `bool bCreate` requires.
@@ -2052,12 +2064,12 @@ def _arg3_is_bool(img: Image, rva: int, md_x86, md_arm) -> tuple[bool, str]:
     holder = None
     for ins in seq[:16]:
         ops = [o.strip() for o in ins.op_str.split(",")]
-        if ins.mnemonic == "mov" and len(ops) == 2 and ops[1] in ("edx", "rdx") and ops[0].endswith("d"):
+        if ins.mnemonic == "mov" and len(ops) == 2 and ops[1] in ("edx", "rdx") and ops[0] in GPR32:
             holder = ops[0]
             break
     if holder is None:
         return False, "arg3 never copied to a 32-bit register"
-    low8 = holder[:-1] + "b"
+    low8 = GPR32[holder]
     for ins in seq:
         ops = [o.strip() for o in ins.op_str.split(",")]
         if ins.mnemonic == "test" and ops and ops[0] == low8 and len(ops) == 2 and ops[1] == low8:
@@ -2096,15 +2108,29 @@ def derive_app_data(img: Image, resolved: dict) -> tuple[dict[str, dict], list[d
                 "name_probe": sorted(hex(r) for r in by_name),
                 "assert_probe": sorted(hex(r) for r in by_assert),
                 "intersection": sorted(hex(r) for r in both)}]
-    if len(both) != 1:
-        return {}, details
-    rva = next(iter(both))
     md_x86 = _capstone() if img.cpu_type != CPU_ARM64 else None
     md_arm = _arm64_capstone() if img.cpu_type == CPU_ARM64 else None
-    ok, why = _arg3_is_bool(img, rva, md_x86, md_arm)
-    details.append({"target": "GetOrAddAppData", "abi": "bool arg3", "proven": ok, "evidence": why})
-    if not ok:
+
+    # GCC clones GetOrAddAppData per TU, so the dual-string intersection is a
+    # set rather than a single function (3 on the 2026-12-28 steamclient.so).
+    # Every clone shares the `bool bCreate` signature, but only the real entry
+    # consumes arg3 at byte width - the siblings take (this, appId) and compare
+    # appId at full width. So the ABI proof is not a second vote on one
+    # candidate, it is the discriminator that collapses the set; publication
+    # still requires exactly one survivor.
+    survivors = []
+    for cand in sorted(both):
+        ok, why = _arg3_is_bool(img, cand, md_x86, md_arm)
+        details.append({"target": "GetOrAddAppData", "candidate": hex(cand),
+                        "abi": "bool arg3", "proven": ok, "evidence": why})
+        if ok:
+            survivors.append(cand)
+    if len(survivors) != 1:
+        if len(survivors) > 1:
+            details.append({"target": "GetOrAddAppData", "status": "vetoed",
+                            "reason": f"{len(survivors)} candidates prove bool arg3"})
         return {}, details
+    rva = survivors[0]
     return {"GetOrAddAppData": {"rva": f"0x{rva:x}", "source": "derived:dual-string-anchor"}}, details
 
 
