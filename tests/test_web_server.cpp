@@ -356,23 +356,25 @@ void TestConcurrentFullRequests() {
 }
 
 void TestConcurrencyCap() {
-    // Occupy all kMaxConcurrentClients=16 slots with connections that send an
+    // Occupy all kMaxConcurrentClients=32 slots with connections that send an
     // incomplete header block (no terminating CRLFCRLF) and then stay silent:
     // each server worker blocks in recv (15s server timeout), holding a slot.
+    constexpr int kCap = 32; // matches WebServer.cpp kMaxConcurrentClients
     std::vector<SOCKET> slow;
-    for (int i = 0; i < 16; ++i) {
+    for (int i = 0; i < kCap; ++i) {
         SOCKET s = ConnectToServer();
         OMNI_CHECK(SendAll(s, "GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Hold: yes\r\n"));
         slow.push_back(s);
     }
-    // Give the accept loop time to spawn all 16 workers.
+    // Give the accept loop time to spawn all workers.
     std::this_thread::sleep_for(std::chrono::milliseconds(500));
 
-    // The 17th connection is accepted then immediately closed: recv == 0.
+    // The (cap+1)th connection is accepted then immediately closed: no response bytes.
     SOCKET extra = ConnectToServer();
     char buf[64];
     int n = recv(extra, buf, sizeof(buf), 0);
-    OMNI_CHECK(n == 0); // orderly close, no response bytes
+    // Either orderly FIN (n == 0) or RST from unread queued bytes (n < 0); never HTTP data.
+    OMNI_CHECK(n <= 0);
     closesocket(extra);
 
     // Release the slow clients so their workers exit before Stop().

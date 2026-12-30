@@ -54,7 +54,7 @@ template <typename T> struct TestVec {
 
     ~TestVec() {
         if (vec.m_Memory.m_pMemory != original) {
-            std::free(vec.m_Memory.m_pMemory); // fallback-path malloc'd block
+            detail::ReleaseOwnedBlockIfOurs(vec.m_Memory.m_pMemory); // Plat_Alloc block
         }
     }
 
@@ -117,8 +117,12 @@ void TestGrowInPlaceWhenCapacitySuffices() {
     std::cout << "[PASS] TestGrowInPlaceWhenCapacitySuffices\n";
 }
 
+void* TestPlatFallbackAlloc(size_t bytes) { return std::malloc(bytes); }
+void TestPlatFallbackFree(void* p) { std::free(p); }
+
 void TestGrowMallocFallbackWhenUnresolved() {
     detail::SetCUtlMemoryGrowForTests(nullptr); // native routine unresolved
+    detail::SetPlatAllocatorForTests(&TestPlatFallbackAlloc, &TestPlatFallbackFree);
     AppId_t storage[2] = {7, 10};
     TestVec<AppId_t> tv(storage, 2, 2);
 
@@ -152,6 +156,8 @@ void* FakeNativeGrow(void* pVec, int numToAdd) {
 }
 
 void TestGrowUsesResolvedNativeRoutine() {
+    detail::FreeOwnedBlocksForTests();
+    detail::SetPlatAllocatorForTests(nullptr, nullptr);
     AppId_t storage[2] = {7, 10};
     TestVec<AppId_t> tv(storage, 2, 2);
     detail::SetCUtlMemoryGrowForTests(&FakeNativeGrow);
@@ -163,6 +169,7 @@ void TestGrowUsesResolvedNativeRoutine() {
     OMNI_CHECK(SetEq(tv.vec, {7, 10, 100}));
 
     detail::SetCUtlMemoryGrowForTests(nullptr);
+    detail::FreeOwnedBlocksForTests();
     std::cout << "[PASS] TestGrowUsesResolvedNativeRoutine\n";
 }
 
@@ -308,6 +315,7 @@ void TestLicenseDeltaLifecycle() {
 void TestLicenseDeltaMallocFallbackPath() {
     detail::ResetInjectionStateForTests();
     detail::SetCUtlMemoryGrowForTests(nullptr);
+    detail::SetPlatAllocatorForTests(&TestPlatFallbackAlloc, &TestPlatFallbackFree);
 
     // Capacity exactly 2: injection must take the malloc fallback branch.
     PackageInfo pkg{};
@@ -337,6 +345,8 @@ void TestLicenseDeltaMallocFallbackPath() {
     depots.vec = pkg.DepotIdVec;
     detail::ResetInjectionStateForTests();
     std::cout << "[PASS] TestLicenseDeltaMallocFallbackPath\n";
+    detail::FreeOwnedBlocksForTests();
+    detail::SetPlatAllocatorForTests(nullptr, nullptr);
 }
 
 // ---------------------------------------------------------------------------

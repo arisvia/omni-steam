@@ -99,9 +99,13 @@ void TestSandboxedEnvironment() {
     // addappid instead of touching the filesystem.
     WriteLua(dir.path() / "sandbox.lua",
              "local function nilSafe(v) return v == nil end\n"
-             "if nilSafe(dofile) and nilSafe(loadfile) and nilSafe(io)\n"
+             "local preloadedIo = package and package.preload and package.preload['io']\n"
+             "local loadedIo = package and package.loaded and package.loaded['io']\n"
+             "if nilSafe(dofile) and nilSafe(loadfile) and nilSafe(io) and nilSafe(require)\n"
              "   and nilSafe(os.execute) and nilSafe(os.remove) and nilSafe(os.rename)\n"
-             "   and nilSafe(os.exit) and nilSafe(os.setlocale) and nilSafe(package.loadlib) then\n"
+             "   and nilSafe(debug) and nilSafe(load) and nilSafe(loadstring)\n"
+             "   and nilSafe(os.exit) and nilSafe(os.setlocale) and nilSafe(package and package.loadlib)\n"
+             "   and nilSafe(preloadedIo) and nilSafe(loadedIo) and nilSafe(package) then\n"
              "  addappid(777)\n"
              "end\n");
     LuaConfig::ReloadDirectories(dir.path().generic_string());

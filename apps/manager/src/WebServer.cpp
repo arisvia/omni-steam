@@ -3,6 +3,8 @@
 #include "ApiRouter.h"
 
 #include <algorithm>
+#include <condition_variable>
+#include <mutex>
 #include <atomic>
 #include <cctype>
 #include <chrono>
@@ -11,6 +13,7 @@
 #include <spdlog/spdlog.h>
 #include <string>
 #include <thread>
+#include <vector>
 
 #include "OmniPlatform/OmniPlatform.h"
 
@@ -38,19 +41,69 @@ namespace {
 
 constexpr size_t kMaxRequestSize = 1024 * 1024;
 constexpr int kRecvTimeoutSeconds = 15;
-constexpr int kMaxConcurrentClients = 16;
+constexpr int kMaxConcurrentClients = 32;     // fast local requests always have room
+constexpr int kMaxConcurrentSlowClients = 6;  // isolate slow external HTTP routes
 
 std::atomic<bool> g_serverRunning{false};
 std::atomic<int> g_activeClients{0};
+std::atomic<int> g_activeSlowClients{0};
 std::atomic<uint16_t> g_serverPort{0};
 std::thread g_acceptThread;
 SOCKET g_listenSocket = INVALID_SOCKET;
 
+// Joinable worker threads + completion CV so Stop() deterministically joins
+// every handler that finishes within the grace period before WSACleanup/static
+// destruction. Leaked struct avoids static-destruction order issues at exit.
+std::mutex g_workersMutex;
+std::condition_variable g_workersCv;
+struct WorkerList {
+    std::vector<std::thread> threads;
+};
+WorkerList& GetWorkers() {
+    static WorkerList* list = new WorkerList();
+    return *list;
+}
+
+// External-facing routes that can block on upstream HTTP for tens of seconds.
+// Capped separately so 6 hung upstream calls can NEVER freeze /api/status, the
+// dashboard HTML, script toggles, or key lookups.
+bool IsSlowExternalRoute(const std::string& requestLine) {
+    static const char* kSlowPrefixes[] = {
+        "GET /api/search",          "GET /api/appdetails", "GET /api/doctor",
+        "POST /api/unlock",         "POST /api/lua-source/search",
+        "POST /api/lua-source/share-link", "POST /api/cloud/backup",
+        "POST /api/cloud/restore",  "POST /api/cloud/test",
+        "POST /api/core/install",   "POST /api/core/uninstall",
+        "POST /api/denuvo/upload",
+    };
+    for (const char* p : kSlowPrefixes) {
+        const std::string prefix(p);
+        if (requestLine.size() >= prefix.size() && requestLine.compare(0, prefix.size(), prefix) == 0)
+            return true;
+    }
+    return false;
+}
+
 size_t FindHeaderValue(const std::string& headers, const char* name) {
-    const std::string lowered = OmniPlatform::Encoding::ToLower(headers);
+    // Match header name only at the start of a line (prevents matching
+    // "x-content-length:" when searching for "content-length:").
     const std::string needle = OmniPlatform::Encoding::ToLower(name) + ":";
-    size_t pos = lowered.find(needle);
-    return pos == std::string::npos ? std::string::npos : pos + needle.length();
+    size_t lineStart = 0;
+    while (lineStart < headers.size()) {
+        size_t lineEnd = headers.find("\n", lineStart);
+        if (lineEnd == std::string::npos)
+            lineEnd = headers.size();
+        size_t begin = lineStart;
+        while (begin < lineEnd && (headers[begin] == '\r' || headers[begin] == ' ' || headers[begin] == '\t'))
+            ++begin;
+        if (lineEnd - begin >= needle.size()) {
+            std::string prefix = OmniPlatform::Encoding::ToLower(headers.substr(begin, needle.size()));
+            if (prefix == needle)
+                return begin + needle.size();
+        }
+        lineStart = lineEnd + 1;
+    }
+    return std::string::npos;
 }
 
 enum class RequestReadStatus { Ok, TooLarge, Error };
@@ -174,6 +227,25 @@ void HandleClient(SOCKET clientSocket) {
                 break;
         }
     } else if (readStatus == RequestReadStatus::Ok) {
+        struct SlowSlotGuard {
+            bool active = false;
+            ~SlowSlotGuard() {
+                if (active)
+                    g_activeSlowClients.fetch_sub(1);
+            }
+        } slowGuard;
+        if (IsSlowExternalRoute(request)) {
+            if (g_activeSlowClients.fetch_add(1) >= kMaxConcurrentSlowClients) {
+                g_activeSlowClients.fetch_sub(1);
+                --g_activeClients;
+                SendAll(clientSocket, ApiRouter::MakeHttpResponse(503, "application/json",
+                                                                  "{\"success\":false,\"message\":\"Too many slow external requests in progress, retry shortly\"}"));
+                closesocket(clientSocket);
+                g_workersCv.notify_all(); // notify without holding g_workersMutex
+                return;
+            }
+            slowGuard.active = true; // decremented on EVERY return path via RAII
+        }
         std::string response;
         try {
             response = ApiRouter::HandleRequest(request);
@@ -188,6 +260,7 @@ void HandleClient(SOCKET clientSocket) {
     }
     closesocket(clientSocket);
     --g_activeClients;
+    g_workersCv.notify_all(); // notify without holding g_workersMutex
 }
 
 } // namespace
@@ -267,7 +340,11 @@ bool WebServer::Start(const std::string& host, uint16_t port) {
             }
 
             ++g_activeClients;
-            std::thread(HandleClient, clientSocket).detach();
+            std::thread worker(HandleClient, clientSocket);
+            {
+                std::lock_guard<std::mutex> lock(g_workersMutex);
+                GetWorkers().threads.push_back(std::move(worker));
+            }
         }
     });
 
@@ -280,9 +357,6 @@ void WebServer::Stop() {
 
     g_serverRunning.store(false);
     if (g_listenSocket != INVALID_SOCKET) {
-        // shutdown() on every platform: close() alone does not reliably wake a
-        // thread blocked in accept() (POSIX leaves it implementation-defined),
-        // which would hang the join() below forever.
         shutdown(g_listenSocket, SD_BOTH);
         closesocket(g_listenSocket);
         g_listenSocket = INVALID_SOCKET;
@@ -292,14 +366,27 @@ void WebServer::Stop() {
         g_acceptThread.join();
     }
 
-    for (int i = 0; i < 200 && g_activeClients.load() > 0; ++i) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    // Wait (up to 8s) for active handlers to finish external I/O.
+    {
+        std::unique_lock<std::mutex> lock(g_workersMutex);
+        g_workersCv.wait_for(lock, std::chrono::seconds(8), []() { return g_activeClients.load() == 0; });
+    }
+    // Move threads out under lock, release the lock, then join so a worker
+    // finishing concurrently can never deadlock against us.
+    std::vector<std::thread> toJoin;
+    {
+        std::lock_guard<std::mutex> lock(g_workersMutex);
+        toJoin.swap(GetWorkers().threads);
+    }
+    for (auto& t : toJoin) {
+        if (t.joinable())
+            t.join();
     }
 
 #if defined(OMNI_PLATFORM_WINDOWS)
     WSACleanup();
 #endif
-    spdlog::info("WebServer: Stopped");
+    spdlog::info("WebServer: Stopped (all worker threads joined)");
 }
 
 bool WebServer::IsRunning() {

@@ -1,5 +1,7 @@
 #include <atomic>
 #include <chrono>
+#include <mutex>
+#include <thread>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -217,10 +219,20 @@ static void InitializeOmniSteam() {
         std::vector<std::string> watchDirs(watchDirSet.begin(), watchDirSet.end());
         if (!watchDirs.empty()) {
             OmniPlatform::DirectoryWatch::StartWatch(watchDirs, [watchDirs](const std::string& path, bool isDir) {
+                static std::mutex reloadMutex;
+                static auto lastReloadAt = std::chrono::steady_clock::time_point::min();
                 if (!isDir && path.ends_with(".lua")) {
+                    // Batch-burst guard: coalesce many .lua writes arriving in one burst
+                    // without dropping the trailing write of a burst.
+                    std::lock_guard<std::mutex> lock(reloadMutex);
+                    const auto nowT = std::chrono::steady_clock::now();
+                    if (nowT - lastReloadAt < std::chrono::milliseconds(250)) {
+                        std::this_thread::sleep_for(std::chrono::milliseconds(250));
+                    }
+                    lastReloadAt = std::chrono::steady_clock::now();
                     spdlog::info("Hot reload: Lua configuration modified ({}), refreshing in-memory licenses...", path);
                     LuaConfig::ReloadDirectories(watchDirs);
-                    Hooks_Package::NotifyLicenseChanged();
+                    Hooks_Package::NotifyLicenseChanged(); // schedules delta on a Steam thread
                 }
             });
         }

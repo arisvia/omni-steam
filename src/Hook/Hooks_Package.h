@@ -27,6 +27,17 @@ namespace detail {
 using CUtlMemoryGrowFn = void* (*)(void*, int);
 void SetCUtlMemoryGrowForTests(CUtlMemoryGrowFn fn); // test-only
 CUtlMemoryGrowFn GetCUtlMemoryGrow();
+// Valve-native heap allocator (tier0 Plat_Alloc / Plat_Free). Used instead of libc
+// malloc when CUtlMemoryGrow is unresolved so Steam can later Realloc/Free the
+// block with its own allocator without cross-heap corruption.
+using PlatAllocFn = void* (*)(size_t);
+using PlatFreeFn = void (*)(void*);
+void SetPlatAllocatorForTests(PlatAllocFn allocFn, PlatFreeFn freeFn);
+void* PlatAlloc(size_t bytes);
+void PlatFree(void* ptr);
+void RegisterOwnedBlock(void* ptr);
+void ReleaseOwnedBlockIfOurs(void* ptr);
+void FreeOwnedBlocksForTests();
 
 template <typename T> bool GrowAndAppend(CUtlVector<T>* pVec, const std::vector<T>& values) {
     if (!pVec || values.empty())
@@ -53,21 +64,28 @@ template <typename T> bool GrowAndAppend(CUtlVector<T>* pVec, const std::vector<
         return true;
     }
 
-    // Fallback: self-managed allocation, works even if the signature drifts.
+    // Fallback: allocate on Steam's OWN heap via tier0 Plat_Alloc (IMemAlloc).
+    // libc malloc() must never be handed to a CUtlVector that Steam later
+    // reallocs or frees with Valve's allocator (cross-heap corruption). If
+    // Plat_Alloc is unavailable, fail closed rather than risking heap mismatch.
     const int newCapacity = neededCapacity * 2 + 64;
-    T* newMemory = static_cast<T*>(std::malloc(sizeof(T) * newCapacity));
+    T* newMemory = static_cast<T*>(PlatAlloc(sizeof(T) * newCapacity));
     if (!newMemory) {
-        spdlog::error("Hooks_Package: Failed to allocate {} elements for CUtlVector expansion", newCapacity);
+        spdlog::warn("Hooks_Package: Valve Plat_Alloc unavailable for CUtlVector expansion; failing closed");
         return false;
     }
 
     if (oldSize > 0 && pVec->m_Memory.m_pMemory) {
         std::memcpy(newMemory, pVec->m_Memory.m_pMemory, sizeof(T) * oldSize);
+        // Only free the previous block if WE allocated it via Plat_Alloc earlier
+        // (never touch Steam's inline or heap buffers from unknown provenance).
+        ReleaseOwnedBlockIfOurs(pVec->m_Memory.m_pMemory);
     }
     for (int i = 0; i < numToAdd; ++i) {
         newMemory[oldSize + i] = values[i];
     }
 
+    RegisterOwnedBlock(newMemory);
     pVec->m_Memory.m_pMemory = newMemory;
     pVec->m_Memory.m_nAllocationCount = newCapacity;
     pVec->m_Size = neededCapacity;

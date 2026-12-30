@@ -202,34 +202,55 @@ static int Lua_SetEticketUrl(lua_State* L) {
     return 0;
 }
 void SanitizeLuaEnvironment(lua_State* L) {
-    lua_pushnil(L);
-    lua_setglobal(L, "dofile");
-    lua_pushnil(L);
-    lua_setglobal(L, "loadfile");
-    lua_pushnil(L);
-    lua_setglobal(L, "io");
+    // Globals that allow file/code loading or OS interaction.
+    for (const char* name : {"dofile", "loadfile", "load", "loadstring", "io", "require", "module", "debug"}) {
+        lua_pushnil(L);
+        lua_setglobal(L, name);
+    }
 
     lua_getglobal(L, "os");
     if (lua_istable(L, -1)) {
-        lua_pushnil(L);
-        lua_setfield(L, -2, "execute");
-        lua_pushnil(L);
-        lua_setfield(L, -2, "remove");
-        lua_pushnil(L);
-        lua_setfield(L, -2, "rename");
-        lua_pushnil(L);
-        lua_setfield(L, -2, "exit");
-        lua_pushnil(L);
-        lua_setfield(L, -2, "setlocale");
+        for (const char* field : {"execute", "remove", "rename", "exit", "setlocale", "tmpname", "getenv"}) {
+            lua_pushnil(L);
+            lua_setfield(L, -2, field);
+        }
     }
     lua_pop(L, 1);
 
+    // IMPORTANT: luaL_openlibs stores io/os/debug in package.preload regardless of
+    // global nil-ing. `require('io')` used to restore io.open/io.popen/os.execute!
+    // Wipe package.preload, disable searchers, and clear search paths so neither
+    // require() nor C module loaders can recover any dangerous library.
     lua_getglobal(L, "package");
     if (lua_istable(L, -1)) {
         lua_pushnil(L);
         lua_setfield(L, -2, "loadlib");
+        lua_pushnil(L);
+        lua_setfield(L, -2, "loadfile");
+
+        // Replace package.preload with a fresh empty table (drops preloaded io/os/debug).
+        lua_newtable(L);
+        lua_setfield(L, -2, "preload");
+
+        // Empty searcher table (both Lua 5.2+ 'searchers' and Lua 5.1 'loaders').
+        lua_newtable(L);
+        lua_setfield(L, -2, "searchers");
+        lua_newtable(L);
+        lua_setfield(L, -2, "loaders");
+
+        lua_pushstring(L, "");
+        lua_setfield(L, -2, "path");
+        lua_pushstring(L, "");
+        lua_setfield(L, -2, "cpath");
+        lua_newtable(L);
+        lua_setfield(L, -2, "loaded"); // drop package.loaded['io'] / ['os'] cache
     }
     lua_pop(L, 1);
+
+    // Remove `package` global entirely so neither package.loaded nor any
+    // future mutation of package internals is reachable from scripts.
+    lua_pushnil(L);
+    lua_setglobal(L, "package");
 }
 
 void RegisterLuaApi(lua_State* L, LuaData* target) {

@@ -1,4 +1,7 @@
 #include "Hooks_Package.h"
+#if !defined(OMNI_PLATFORM_WINDOWS)
+#include <dlfcn.h>
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -42,6 +45,7 @@ std::atomic<void*> g_pCUser{nullptr};
 std::atomic<void*> g_pCPackageInfo{nullptr};
 std::atomic<bool> g_licenseInitialized{false};
 std::atomic<bool> g_licenseRefreshPending{false};
+std::atomic<bool> g_hotReloadDeltaPending{false}; // set by watcher thread; applied on a Steam thread
 std::atomic<bool> g_inBroadcast{false};
 
 PackageInfo* g_pInjectedPackage = nullptr;
@@ -69,6 +73,94 @@ void SetCUtlMemoryGrowForTests(CUtlMemoryGrowFn fn) {
 }
 CUtlMemoryGrowFn GetCUtlMemoryGrow() {
     return oCUtlMemoryGrow;
+}
+
+namespace {
+PlatAllocFn g_platAlloc = nullptr;
+PlatFreeFn g_platFree = nullptr;
+
+void ResolvePlatAllocatorOnce() {
+    if (g_platAlloc)
+        return;
+#if defined(OMNI_PLATFORM_WINDOWS)
+    using DynLib = OmniPlatform::DynamicLibrary;
+    auto mod = DynLib::GetLoadedModule("tier0_s64.dll");
+    if (mod) {
+        g_platAlloc = reinterpret_cast<PlatAllocFn>(DynLib::GetFunction(mod, "Plat_Alloc"));
+        g_platFree = reinterpret_cast<PlatFreeFn>(DynLib::GetFunction(mod, "Plat_Free"));
+    }
+#else
+    void* handle = dlopen("libtier0_s.so", RTLD_NOW | RTLD_NOLOAD);
+#if defined(__APPLE__)
+    if (!handle)
+        handle = dlopen("libtier0.dylib", RTLD_NOW);
+#else
+    if (!handle)
+        handle = dlopen("tier0_s.so", RTLD_NOW | RTLD_NOLOAD);
+#endif
+    if (handle) {
+        g_platAlloc = reinterpret_cast<PlatAllocFn>(dlsym(handle, "Plat_Alloc"));
+        g_platFree = reinterpret_cast<PlatFreeFn>(dlsym(handle, "Plat_Free"));
+        // Keep handle open for the process lifetime (Steam already has it loaded).
+    }
+#endif
+}
+} // namespace
+
+void SetPlatAllocatorForTests(PlatAllocFn allocFn, PlatFreeFn freeFn) {
+    g_platAlloc = allocFn;
+    g_platFree = freeFn;
+}
+
+std::mutex g_ownedBlocksMutex;
+std::unordered_set<void*> g_ownedBlocks;
+
+void* PlatAlloc(size_t bytes) {
+    ResolvePlatAllocatorOnce();
+    return g_platAlloc ? g_platAlloc(bytes) : nullptr;
+}
+
+void RegisterOwnedBlock(void* ptr) {
+    if (!ptr)
+        return;
+    std::lock_guard<std::mutex> lock(g_ownedBlocksMutex);
+    g_ownedBlocks.insert(ptr);
+}
+
+void ReleaseOwnedBlockIfOurs(void* ptr) {
+    if (!ptr)
+        return;
+    bool ours = false;
+    {
+        std::lock_guard<std::mutex> lock(g_ownedBlocksMutex);
+        auto it = g_ownedBlocks.find(ptr);
+        if (it != g_ownedBlocks.end()) {
+            g_ownedBlocks.erase(it);
+            ours = true;
+        }
+    }
+    if (ours)
+        PlatFree(ptr);
+}
+
+void FreeOwnedBlocksForTests() {
+    std::vector<void*> toFree;
+    {
+        std::lock_guard<std::mutex> lock(g_ownedBlocksMutex);
+        for (void* p : g_ownedBlocks)
+            toFree.push_back(p);
+        g_ownedBlocks.clear();
+    }
+    for (void* p : toFree)
+        PlatFree(p);
+}
+
+void PlatFree(void* ptr) {
+    if (!ptr)
+        return;
+    ResolvePlatAllocatorOnce();
+    if (g_platFree)
+        g_platFree(ptr);
 }
 } // namespace Hooks_Package::detail
 
@@ -322,7 +414,17 @@ void UpdateInjectedPackages() {
     TryProcessPendingLicenseRefresh();
 }
 
+void DrainPendingHotReloadOnSteamThread() {
+    if (!g_hotReloadDeltaPending.load(std::memory_order_acquire))
+        return;
+    bool expected = true;
+    if (!g_hotReloadDeltaPending.compare_exchange_strong(expected, false))
+        return;
+    UpdateInjectedPackages();
+}
+
 HOOK_FUNC(CheckAppOwnership, bool, void* pObj, uint32_t appId, void* pOwn) {
+    DrainPendingHotReloadOnSteamThread(); // apply hot-reload vector delta on a Steam thread
     bool newlyCaptured = false;
     if (pObj && !AtomicLoadPtr(g_pCUser)) {
         CaptureOnce(g_pCUser, pObj);
@@ -478,6 +580,11 @@ void Uninstall() {
 }
 
 void NotifyLicenseChanged() {
-    UpdateInjectedPackages();
+    // Watcher callback runs on a background directory-watch thread. Never mutate
+    // PackageInfo CUtlVectors or call ProcessPendingLicenseUpdates from that thread
+    // (Steam UI threads iterate them without g_injectMutex). Flag for execution
+    // on the next CheckAppOwnership / GetPackageInfo call inside a Steam thread.
+    g_hotReloadDeltaPending.store(true, std::memory_order_release);
+    g_licenseRefreshPending.store(true, std::memory_order_release);
 }
 } // namespace Hooks_Package

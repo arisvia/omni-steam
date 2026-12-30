@@ -533,6 +533,7 @@ int main(int argc, char* argv[]) {
     while (Manager::WebServer::IsRunning()) {
         OmniPlatform::Thread::Sleep(1000);
     }
+    Manager::WebServer::Stop();
     Manager::DaemonService::StopEventPolling();
 
     return 0;
