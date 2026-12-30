@@ -42,7 +42,7 @@ constexpr uint32_t kMaxPacketSize = 8 + kMaxHdrSize + kMaxBodySize;
 
 // Steam retries GetManifestRequestCode ~every 45s; successes land in ManifestClient's
 // persistent cache, so a short bound avoids stalling the CM receive path yet converges.
-constexpr auto kManifestRecvWait = std::chrono::milliseconds(2500);
+constexpr auto kManifestRecvWait = std::chrono::milliseconds(4500);
 
 // ---- RichPresence forward declarations (bodies live further down) --------
 struct CNetPacket;
@@ -343,29 +343,31 @@ HOOK_FUNC(BBuildAndAsyncSendFrame, bool, void* pObject, int eWebSocketOpCode, ui
 
                     uint64_t cached = ManifestClient::GetCachedRequestCode(manifestId);
 
-                    // Repeated asks for an injected code mean the CDN refused it; past
-                    // the transient-failure threshold, re-query upstream instead.
-                    if (cached != 0) {
-                        bool stale = false;
-                        {
-                            std::lock_guard<std::mutex> lock(g_ManifestMutex);
-                            auto& st = g_ManifestInjected[manifestId];
-                            const auto now = std::chrono::steady_clock::now();
-                            if (st.code != cached || now - st.last > kManifestStaleWindow) {
-                                st.code = cached;
-                                st.attempts = 0;
-                            }
-                            st.last = now;
-                            stale = ++st.attempts > kManifestStaleAttempts;
-                            if (stale)
+                    // Never blindly re-serve a cached code forever: upstream manifest codes
+                    // expire after ~15 min on CDN edges (HTTP 401). Fetch fresh in background
+                    // when stale/re-requested, and also track consecutive re-requests of the
+                    // same GID as a strong signal the previous code failed on CDN.
+                    bool needRefresh = false;
+                    {
+                        std::lock_guard<std::mutex> lock(g_ManifestMutex);
+                        auto& st = g_ManifestInjected[manifestId];
+                        const auto nowT = std::chrono::steady_clock::now();
+                        // Same GID requested again within 60s = Steam retrying a failed download.
+                        if (cached != 0 && st.code == cached && nowT - st.last < std::chrono::seconds(60)) {
+                            ++st.attempts;
+                            if (st.attempts >= 2) {
+                                spdlog::warn("Hooks_NetPacket: GID {} re-requested while previous code was issued "
+                                             "<60s ago (App={} Depot={}) - treating cached code {} as stale",
+                                             manifestId, appId, depotId, cached);
+                                ManifestClient::InvalidateRequestCode(manifestId);
                                 g_ManifestInjected.erase(manifestId);
-                        }
-                        if (stale) {
-                            spdlog::warn("Hooks_NetPacket: GID {} re-requested a code {} times (App={} Depot={}); "
-                                         "invalidating cached code {} and re-querying upstream",
-                                         manifestId, kManifestStaleAttempts, appId, depotId, cached);
-                            ManifestClient::InvalidateRequestCode(manifestId);
-                            cached = 0;
+                                cached = 0;
+                                needRefresh = true;
+                            }
+                        } else {
+                            st.code = cached;
+                            st.attempts = 0;
+                            st.last = nowT;
                         }
                     }
 
@@ -374,14 +376,16 @@ HOOK_FUNC(BBuildAndAsyncSendFrame, bool, void* pObject, int eWebSocketOpCode, ui
                         g_ManifestInstantCodes[jobid_source] = cached;
                         g_ManifestJobOrder.emplace_back(jobid_source, std::chrono::steady_clock::now());
                         PruneStaleManifestJobs();
-                    } else if (!ManifestClient::IsNegativeCached(manifestId)) {
-                        // Cap concurrent in-flight HTTP fetch threads (avoid thread storms).
+                    } else if (!ManifestClient::IsNegativeCached(manifestId) || needRefresh) {
+                        // Fetch a FRESH code from upstream providers (never serve stale cache).
+                        // Cap concurrent in-flight HTTP fetch threads to avoid thread storms.
                         {
                             std::lock_guard<std::mutex> lock(g_ManifestMutex);
-                            if (g_ManifestFutures.size() < 32) {
+                            if (g_ManifestFutures.size() < 32 &&
+                                g_ManifestFutures.find(jobid_source) == g_ManifestFutures.end()) {
                                 auto task = std::async(std::launch::async, [manifestId]() -> uint64_t {
                                     uint64_t code = 0;
-                                    ManifestClient::FetchManifestRequestCode(manifestId, &code);
+                                    ManifestClient::RefreshRequestCode(manifestId, &code);
                                     return code;
                                 });
                                 g_ManifestFutures[jobid_source] = task.share();

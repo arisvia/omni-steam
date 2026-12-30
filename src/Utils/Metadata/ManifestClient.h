@@ -21,6 +21,9 @@ ManifestDownloadResult RequestManifest(uint32_t depotId, uint64_t manifestId, co
 std::string ResolveUpstreamBase(const std::string& upstreamEndpoint);
 std::string QueryManifestIdByDepot(uint32_t depotId);
 bool FetchManifestRequestCode(uint64_t manifestGid, uint64_t* outCode);
+// Force-refresh a request code from upstream (ignores positive cache), used
+// when a previously injected code was rejected by CDN or re-requested after TTL.
+bool RefreshRequestCode(uint64_t manifestGid, uint64_t* outCode);
 uint64_t GetCachedRequestCode(uint64_t manifestGid);
 bool IsNegativeCached(uint64_t manifestGid);
 void StoreRequestCode(uint64_t manifestGid, uint64_t code);

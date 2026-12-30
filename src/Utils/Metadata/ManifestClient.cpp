@@ -24,15 +24,62 @@ namespace ManifestClient {
 namespace {
 
 constexpr size_t kMaxCacheEntries = 65536;
-constexpr auto kNegativeTtl = std::chrono::minutes(10);
+constexpr auto kNegativeTtl = std::chrono::minutes(5);
+// Upstream manifest request codes expire on CDN edges after ~15 minutes (stale
+// codes cause HTTP 401 on manifest download). Keep a conservative 12-min TTL.
+constexpr auto kPositiveTtl = std::chrono::minutes(12);
+constexpr uint32_t kDiskMagic = 0x4D524351; // "QCRM"
+constexpr uint32_t kDiskVersion = 2;       // v2 stores fetch timestamps alongside codes
 
 std::mutex g_cacheMutex;
-std::unordered_map<uint64_t, uint64_t> g_positiveCache;
+// manifestGid -> (code, fetch time). TTL-checked on every read.
+struct PositiveEntry {
+    uint64_t code = 0;
+    std::chrono::steady_clock::time_point fetchedAt;
+};
+std::unordered_map<uint64_t, PositiveEntry> g_positiveCache;
 std::unordered_map<uint64_t, std::chrono::steady_clock::time_point> g_negativeCache;
 bool g_diskLoaded = false;
 
 std::string GetDiskCachePath() {
     return (fs::path(OmniPlatform::Paths::GetCacheDirectory()) / "manifest_request_codes.bin").generic_string();
+}
+
+void RewriteDiskCacheLocked() {
+    try {
+        std::string path = GetDiskCachePath();
+        fs::create_directories(fs::path(path).parent_path());
+        const std::string tmp = path + ".tmp";
+        std::vector<std::pair<uint64_t, std::pair<uint64_t, std::chrono::steady_clock::time_point>>> entries;
+        entries.reserve(g_positiveCache.size());
+        for (const auto& [g, e] : g_positiveCache)
+            entries.push_back({g, {e.code, e.fetchedAt}});
+
+        std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+        if (!out)
+            return;
+        out.write(reinterpret_cast<const char*>(&kDiskMagic), sizeof(kDiskMagic));
+        out.write(reinterpret_cast<const char*>(&kDiskVersion), sizeof(kDiskVersion));
+        const uint32_t count = static_cast<uint32_t>(entries.size());
+        out.write(reinterpret_cast<const char*>(&count), sizeof(count));
+        for (const auto& item : entries) {
+            out.write(reinterpret_cast<const char*>(&item.first), sizeof(item.first));
+            out.write(reinterpret_cast<const char*>(&item.second.first), sizeof(item.second.first));
+            // Absolute Unix epoch seconds when fetched (derived from steady_clock
+            // elapsed so time spent on disk counts towards TTL after restart).
+            const auto fetchedSystem = std::chrono::system_clock::now() - (std::chrono::steady_clock::now() - item.second.second);
+            const int64_t epochSec = static_cast<int64_t>(std::chrono::system_clock::to_time_t(fetchedSystem));
+            out.write(reinterpret_cast<const char*>(&epochSec), sizeof(epochSec));
+        }
+        out.close();
+        if (out.fail())
+            return;
+        // std::filesystem::rename does not overwrite on Windows; copy+remove works.
+        std::error_code rec;
+        fs::copy_file(tmp, path, fs::copy_options::overwrite_existing, rec);
+        fs::remove(tmp, rec);
+    } catch (...) {
+    }
 }
 
 void LoadDiskCacheLocked() {
@@ -53,72 +100,56 @@ void LoadDiskCacheLocked() {
     in.read(reinterpret_cast<char*>(&magic), sizeof(magic));
     in.read(reinterpret_cast<char*>(&version), sizeof(version));
     in.read(reinterpret_cast<char*>(&count), sizeof(count));
-    constexpr uint32_t kMagic = 0x4D524351; // "QCRM"
-    constexpr uint32_t kVersion = 1;
-    if (magic != kMagic || version != kVersion)
+    if (magic != kDiskMagic)
         return;
 
-    // Header count is advisory: appended entries beyond it must stay visible, drain to EOF.
-    while (in.good() && g_positiveCache.size() < kMaxCacheEntries) {
+    const auto now = std::chrono::steady_clock::now();
+    const int64_t nowEpochSec = static_cast<int64_t>(std::chrono::system_clock::to_time_t(std::chrono::system_clock::now()));
+    bool dirty = false;
+
+    if (version == 1) {
+        // Legacy v1 records had no timestamp and cannot prove freshness: treat as
+        // stale and drop them from disk so old 401 codes never resurface.
         uint64_t gid = 0, code = 0;
-        in.read(reinterpret_cast<char*>(&gid), sizeof(gid));
-        in.read(reinterpret_cast<char*>(&code), sizeof(code));
-        if (!in.good())
-            break;
-        if (gid != 0 && code != 0) {
-            g_positiveCache.emplace(gid, code);
+        while (in.read(reinterpret_cast<char*>(&gid), sizeof(gid)) &&
+               in.read(reinterpret_cast<char*>(&code), sizeof(code))) {
         }
-    }
-    spdlog::info("ManifestClient: Loaded {} cached manifest request codes", g_positiveCache.size());
-}
-
-void AppendDiskCache(uint64_t gid, uint64_t code) {
-    try {
-        std::string path = GetDiskCachePath();
-        fs::create_directories(fs::path(path).parent_path());
-
-        // Lock spans probe + rewrite + append: no interleaving header rewrites with 16-byte appends.
-        std::lock_guard<std::mutex> lock(g_cacheMutex);
-        bool rewrite = false;
-        std::ifstream probe(path, std::ios::binary | std::ios::ate);
-        if (probe) {
-            std::streamsize size = probe.tellg();
-            rewrite = (size <= 0) || (size > static_cast<std::streamsize>(kMaxCacheEntries) * 16 + 12);
-        } else {
-            rewrite = true;
-        }
-
-        if (rewrite) {
-            std::vector<std::pair<uint64_t, uint64_t>> entries(g_positiveCache.begin(), g_positiveCache.end());
-            std::ofstream out(path, std::ios::binary | std::ios::trunc);
-            if (!out)
-                return;
-            uint32_t magic = 0x4D524351, version = 1;
-            uint32_t count = static_cast<uint32_t>(entries.size());
-            out.write(reinterpret_cast<const char*>(&magic), sizeof(magic));
-            out.write(reinterpret_cast<const char*>(&version), sizeof(version));
-            out.write(reinterpret_cast<const char*>(&count), sizeof(count));
-            for (const auto& [g, c] : entries) {
-                out.write(reinterpret_cast<const char*>(&g), sizeof(g));
-                out.write(reinterpret_cast<const char*>(&c), sizeof(c));
+        dirty = true;
+    } else if (version == 2) {
+        while (in.good() && g_positiveCache.size() < kMaxCacheEntries) {
+            uint64_t gid = 0, code = 0;
+            int64_t epochSec = 0;
+            in.read(reinterpret_cast<char*>(&gid), sizeof(gid));
+            in.read(reinterpret_cast<char*>(&code), sizeof(code));
+            in.read(reinterpret_cast<char*>(&epochSec), sizeof(epochSec));
+            if (!in.good())
+                break;
+            if (gid == 0 || code == 0 || epochSec <= 0 || nowEpochSec - epochSec >= 12 * 60 || nowEpochSec < epochSec - 60) {
+                dirty = true; // drop expired/invalid entries
+                continue;
             }
-        } else {
-            std::ofstream out(path, std::ios::binary | std::ios::app);
-            if (!out)
-                return;
-            out.write(reinterpret_cast<const char*>(&gid), sizeof(gid));
-            out.write(reinterpret_cast<const char*>(&code), sizeof(code));
+            PositiveEntry pe;
+            pe.code = code;
+            pe.fetchedAt = now - std::chrono::seconds(nowEpochSec - epochSec);
+            g_positiveCache.insert_or_assign(gid, pe);
         }
-    } catch (...) {
     }
+    if (dirty) {
+        in.close();
+        RewriteDiskCacheLocked();
+    }
+    spdlog::info("ManifestClient: Loaded {} fresh manifest request codes from disk", g_positiveCache.size());
 }
 
 bool ParsePlainUint(const std::string& body, uint64_t* out) {
-    if (body.empty())
+    if (body.empty() || body.size() > 64)
         return false;
     try {
+        size_t pos = 0;
+        while (pos < body.size() && (body[pos] == ' ' || body[pos] == '\t' || body[pos] == '\r' || body[pos] == '\n'))
+            ++pos;
         size_t consumed = 0;
-        uint64_t value = std::stoull(body, &consumed);
+        uint64_t value = std::stoull(body.substr(pos), &consumed);
         if (value == 0)
             return false;
         *out = value;
@@ -133,14 +164,18 @@ struct UpstreamResult {
     uint64_t code = 0;
 };
 
-// Built-in providers in canonical order; preset token picks the primary, rest are fallbacks.
-const char* const kManifestProviderChain[] = {OmniEndpoints::Manifest::kOpenSteamToolUrl,
-                                              OmniEndpoints::Manifest::kSteamRunUrl,
-                                              OmniEndpoints::Manifest::kWuDrmUrl};
+// wudrm responded reliably while opensteamtool (Cloudflare 403) and steam.run
+// (500) were failing on 2026-12-30. Track per-provider failures and skip failing
+// providers for a cooldown instead of burning 6s per dead mirror on every lookup.
+const char* const kManifestProviderChain[] = {OmniEndpoints::Manifest::kWuDrmUrl,
+                                              OmniEndpoints::Manifest::kOpenSteamToolUrl,
+                                              OmniEndpoints::Manifest::kSteamRunUrl};
 
 std::mutex g_failoverMutex;
 std::string g_lastGoodManifestBase;
 int g_lastGoodCodeSource = -1;
+int g_providerFailures[3] = {0, 0, 0};
+std::chrono::steady_clock::time_point g_providerCooldownUntil[3];
 
 bool IsBuiltInProvider(const std::string& base) {
     for (const char* candidate : kManifestProviderChain) {
@@ -155,11 +190,10 @@ UpstreamResult QueryProviderBase(const std::string& base, const std::string& gid
     if (base.empty())
         return r;
     std::string url = base + "/" + gidStr;
-    auto resp = OmniPlatform::Http::Get(url, 6000);
+    auto resp = OmniPlatform::Http::Get(url, 5000);
     if (resp.statusCode != 200 || resp.body.empty())
         return r;
     if (base == OmniEndpoints::Manifest::kSteamRunUrl) {
-        // steamrun answers a JSON envelope: {"content": "<code>"}
         size_t pos = resp.body.find("\"content\"");
         if (pos == std::string::npos)
             return r;
@@ -262,7 +296,13 @@ uint64_t GetCachedRequestCode(uint64_t manifestGid) {
     std::lock_guard<std::mutex> lock(g_cacheMutex);
     LoadDiskCacheLocked();
     auto it = g_positiveCache.find(manifestGid);
-    return it != g_positiveCache.end() ? it->second : 0;
+    if (it == g_positiveCache.end())
+        return 0;
+    if (std::chrono::steady_clock::now() - it->second.fetchedAt >= kPositiveTtl) {
+        g_positiveCache.erase(it); // expired: CDN will reject with 401
+        return 0;
+    }
+    return it->second.code;
 }
 
 bool IsNegativeCached(uint64_t manifestGid) {
@@ -280,12 +320,12 @@ bool IsNegativeCached(uint64_t manifestGid) {
 void StoreRequestCode(uint64_t manifestGid, uint64_t code) {
     if (manifestGid == 0 || code == 0)
         return;
-    {
-        std::lock_guard<std::mutex> lock(g_cacheMutex);
-        g_negativeCache.erase(manifestGid);
-        g_positiveCache.emplace(manifestGid, code);
-    }
-    AppendDiskCache(manifestGid, code);
+    std::lock_guard<std::mutex> lock(g_cacheMutex);
+    LoadDiskCacheLocked();
+    g_negativeCache.erase(manifestGid);
+    g_positiveCache.insert_or_assign(manifestGid, PositiveEntry{code, std::chrono::steady_clock::now()});
+    // Rewrite disk cache WHILE holding g_cacheMutex (never iterate g_positiveCache unlocked).
+    RewriteDiskCacheLocked();
 }
 
 void MarkRequestCodeFailed(uint64_t manifestGid) {
@@ -299,42 +339,71 @@ void MarkRequestCodeFailed(uint64_t manifestGid) {
 void InvalidateRequestCode(uint64_t manifestGid) {
     if (manifestGid == 0)
         return;
-
     std::lock_guard<std::mutex> lock(g_cacheMutex);
     LoadDiskCacheLocked();
     if (g_positiveCache.erase(manifestGid) == 0)
-        return; // nothing cached for this GID; leave the file untouched
+        return; // nothing cached for this GID
+    RewriteDiskCacheLocked();
+}
 
-    // Rewrite, not append: appends can't remove records, so a stale entry would be
-    // read back by every future process even after the in-memory drop.
-    try {
-        std::string path = GetDiskCachePath();
-        std::vector<std::pair<uint64_t, uint64_t>> entries(g_positiveCache.begin(), g_positiveCache.end());
-        std::ofstream out(path, std::ios::binary | std::ios::trunc);
-        if (!out)
-            return;
-        uint32_t magic = 0x4D524351, version = 1;
-        uint32_t count = static_cast<uint32_t>(entries.size());
-        out.write(reinterpret_cast<const char*>(&magic), sizeof(magic));
-        out.write(reinterpret_cast<const char*>(&version), sizeof(version));
-        out.write(reinterpret_cast<const char*>(&count), sizeof(count));
-        for (const auto& [g, c] : entries) {
-            out.write(reinterpret_cast<const char*>(&g), sizeof(g));
-            out.write(reinterpret_cast<const char*>(&c), sizeof(c));
-        }
-        spdlog::info("ManifestClient: Invalidated request code for GID {}; {} entr(y/ies) remain", manifestGid,
-                     entries.size());
-    } catch (...) {
+bool RefreshRequestCode(uint64_t manifestGid, uint64_t* outCode) {
+    if (!outCode || manifestGid == 0)
+        return false;
+    *outCode = 0;
+
+    // Do NOT serve positive cache here: caller explicitly needs a fresh code.
+    std::string gidStr = std::to_string(manifestGid);
+    constexpr size_t kChainSize = sizeof(kManifestProviderChain) / sizeof(kManifestProviderChain[0]);
+    int start = 0;
+    const auto nowT = std::chrono::steady_clock::now();
+    {
+        std::lock_guard<std::mutex> lock(g_failoverMutex);
+        if (g_lastGoodCodeSource >= 0 && g_lastGoodCodeSource < static_cast<int>(kChainSize))
+            start = g_lastGoodCodeSource;
     }
+
+    // Try last-good first, then remaining providers that are not in cooldown.
+    for (size_t pass = 0; pass < 2; ++pass) {
+        for (size_t step = 0; step < kChainSize; ++step) {
+            const size_t index = (static_cast<size_t>(start) + step) % kChainSize;
+            if (pass == 0) {
+                std::lock_guard<std::mutex> lock(g_failoverMutex);
+                if (nowT < g_providerCooldownUntil[index])
+                    continue; // skip known-dead provider until cooldown expires
+            }
+            UpstreamResult r = QueryProviderBase(kManifestProviderChain[index], gidStr);
+            if (!r.success) {
+                std::lock_guard<std::mutex> lock(g_failoverMutex);
+                ++g_providerFailures[index];
+                if (g_providerFailures[index] >= 2)
+                    g_providerCooldownUntil[index] = std::chrono::steady_clock::now() + std::chrono::minutes(5);
+                continue;
+            }
+            StoreRequestCode(manifestGid, r.code);
+            *outCode = r.code;
+            {
+                std::lock_guard<std::mutex> lock(g_failoverMutex);
+                g_lastGoodCodeSource = static_cast<int>(index);
+                g_providerFailures[index] = 0;
+                g_providerCooldownUntil[index] = std::chrono::steady_clock::time_point::min();
+            }
+            spdlog::info("ManifestClient: Resolved fresh manifest request code {} for GID {} via {}", *outCode,
+                         manifestGid, kManifestProviderChain[index]);
+            return true;
+        }
+    }
+
+    spdlog::warn("ManifestClient: Failed to resolve manifest request code for GID {} across all upstreams",
+                 manifestGid);
+    return false;
 }
 
 bool FetchManifestRequestCode(uint64_t manifestGid, uint64_t* outCode) {
     if (!outCode || manifestGid == 0)
         return false;
-
     *outCode = 0;
 
-    uint64_t cached = GetCachedRequestCode(manifestGid);
+    uint64_t cached = GetCachedRequestCode(manifestGid); // enforces 12-min TTL
     if (cached != 0) {
         *outCode = cached;
         return true;
@@ -342,37 +411,7 @@ bool FetchManifestRequestCode(uint64_t manifestGid, uint64_t* outCode) {
 
     if (IsNegativeCached(manifestGid))
         return false;
-
-    std::string gidStr = std::to_string(manifestGid);
-
-    // Sticky last-good first: a dead primary costs nothing on hot paths.
-    constexpr size_t kChainSize = sizeof(kManifestProviderChain) / sizeof(kManifestProviderChain[0]);
-    int start = 0;
-    {
-        std::lock_guard<std::mutex> lock(g_failoverMutex);
-        if (g_lastGoodCodeSource >= 0 && g_lastGoodCodeSource < static_cast<int>(kChainSize))
-            start = g_lastGoodCodeSource;
-    }
-    for (size_t step = 0; step < kChainSize; ++step) {
-        const size_t index = (static_cast<size_t>(start) + step) % kChainSize;
-        UpstreamResult r = QueryProviderBase(kManifestProviderChain[index], gidStr);
-        if (!r.success)
-            continue;
-        StoreRequestCode(manifestGid, r.code);
-        *outCode = r.code;
-        {
-            std::lock_guard<std::mutex> lock(g_failoverMutex);
-            g_lastGoodCodeSource = static_cast<int>(index);
-        }
-        spdlog::info("ManifestClient: Resolved manifest request code {} for GID {} via {}", *outCode, manifestGid,
-                     kManifestProviderChain[index]);
-        return true;
-    }
-
-    // Transient failures are not negative-cached: the next retry can use a recovered mirror.
-    spdlog::warn("ManifestClient: Failed to resolve manifest request code for GID {} across all upstreams",
-                 manifestGid);
-    return false;
+    return RefreshRequestCode(manifestGid, outCode);
 }
 
 } // namespace ManifestClient

@@ -10,6 +10,7 @@
 
 #include <cstdint>
 #include <cstdlib>
+#include <chrono>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -27,7 +28,8 @@ namespace fs = std::filesystem;
 namespace {
 
 constexpr uint32_t kMagic = 0x4D524351; // "QCRM"
-constexpr uint32_t kVersion = 1;
+constexpr uint32_t kVersion = 2;
+constexpr size_t kRecSize = 24; // gid(8) + code(8) + epochSec(8)
 
 std::string g_selfPath; // set in main; child modes use it to spawn grandchildren
 
@@ -35,9 +37,12 @@ fs::path CacheFile(const fs::path& cacheDir) {
     return cacheDir / "manifest_request_codes.bin";
 }
 
-void WriteRecord(std::ofstream& out, uint64_t gid, uint64_t code) {
+void WriteRecord(std::ofstream& out, uint64_t gid, uint64_t code, int64_t ageSec = 60) {
     out.write(reinterpret_cast<const char*>(&gid), sizeof(gid));
     out.write(reinterpret_cast<const char*>(&code), sizeof(code));
+    const int64_t nowEpoch = static_cast<int64_t>(std::chrono::system_clock::to_time_t(std::chrono::system_clock::now()));
+    int64_t epoch = nowEpoch - ageSec;
+    out.write(reinterpret_cast<const char*>(&epoch), sizeof(epoch));
 }
 
 void WriteHeader(std::ofstream& out, uint32_t magic, uint32_t version, uint32_t count) {
@@ -74,15 +79,16 @@ void TestStoreAndPositiveLookup() {
     OMNI_CHECK(ManifestClient::GetCachedRequestCode(0x1122334455667788ull) == 0x99AABBCCDDEEFF00ull);
     OMNI_CHECK(ManifestClient::GetCachedRequestCode(0xDEAD) == 0);
 
-    // emplace semantics: the first code for a gid wins (a request code is
-    // immutable for its manifest; a conflicting later value is bogus).
+    // Overwrite semantics: a refreshed request code MUST replace the previous
+    // code for the same GID (newly issued codes have different values, and
+    // refusing to overwrite is what kept CDN-rejected stale codes in memory).
     ManifestClient::StoreRequestCode(0x1122334455667788ull, 7);
-    OMNI_CHECK(ManifestClient::GetCachedRequestCode(0x1122334455667788ull) == 0x99AABBCCDDEEFF00ull);
+    OMNI_CHECK(ManifestClient::GetCachedRequestCode(0x1122334455667788ull) == 7);
 
     // Fetch resolves from the positive cache without touching the network.
     uint64_t code = 0;
     OMNI_CHECK(ManifestClient::FetchManifestRequestCode(0x1122334455667788ull, &code));
-    OMNI_CHECK(code == 0x99AABBCCDDEEFF00ull);
+    OMNI_CHECK(code == 7);
 
     // Argument validation on the fetch entry point.
     OMNI_CHECK(!ManifestClient::FetchManifestRequestCode(0, &code));
@@ -133,7 +139,7 @@ void TestCraftedFileLoadsBeyondCount(const std::string& selfPath) {
         WriteRecord(out, 0, 5);         // zero gid: skipped
         WriteRecord(out, 9, 0);         // zero code: skipped
         const uint64_t partial = 0xCC03;
-        out.write(reinterpret_cast<const char*>(&partial), 8); // truncated tail pair
+        out.write(reinterpret_cast<const char*>(&partial), 8); // truncated tail record
     }
     OMNI_CHECK(RunSelfMode(selfPath, "crafted", cache.path()) == 0);
 }
@@ -150,7 +156,7 @@ void TestMalformedDiskFileRejected(const std::string& selfPath) {
     ScopedTempDir badVersion("omni_manifest_badversion");
     {
         std::ofstream out(CacheFile(badVersion.path()), std::ios::binary | std::ios::trunc);
-        WriteHeader(out, kMagic, kVersion + 1, 1);
+        WriteHeader(out, kMagic, 999, 1);
         WriteRecord(out, 0xDD02, 3002);
     }
     OMNI_CHECK(RunSelfMode(selfPath, "badversion", badVersion.path()) == 0);
@@ -163,7 +169,7 @@ void TestOversizedFileTriggersRewrite() {
         // rewrite from the in-memory map instead of appending forever.
         std::ofstream out(CacheFile(cache.path()), std::ios::binary | std::ios::trunc);
         WriteHeader(out, kMagic, kVersion, 0);
-        std::vector<char> padding(65536 * 16 + 12 + 16, 0);
+        std::vector<char> padding(65536 * kRecSize + 64, 0);
         out.write(padding.data(), static_cast<std::streamsize>(padding.size()));
     }
     {
@@ -174,13 +180,13 @@ void TestOversizedFileTriggersRewrite() {
     // entries from earlier tests in this process); the file must now be a
     // valid QCRM stream no larger than the cap, containing the new record.
     std::string blob = ReadTestFile(CacheFile(cache.path()));
-    OMNI_CHECK(blob.size() >= 12 + 16);
-    OMNI_CHECK(blob.size() <= 65536 * 16 + 12);
+    OMNI_CHECK(blob.size() >= 12 + kRecSize);
+    OMNI_CHECK(blob.size() <= 65536 * kRecSize + 12);
     uint32_t magic = 0;
     std::memcpy(&magic, blob.data(), 4);
     OMNI_CHECK(magic == kMagic);
     bool found = false;
-    for (size_t off = 12; off + 16 <= blob.size(); off += 16) {
+    for (size_t off = 12; off + kRecSize <= blob.size(); off += kRecSize) {
         uint64_t gid = 0, code = 0;
         std::memcpy(&gid, blob.data() + off, 8);
         std::memcpy(&code, blob.data() + off + 8, 8);
@@ -209,7 +215,7 @@ void TestConcurrentStoreIntegrity() {
         w.join();
     }
     std::string blob = ReadTestFile(CacheFile(cache.path()));
-    OMNI_CHECK(blob.size() >= 12 && (blob.size() - 12) % 16 == 0);
+    OMNI_CHECK(blob.size() >= 12 && (blob.size() - 12) % kRecSize == 0);
     for (int t = 0; t < 4; ++t) {
         for (int i = 0; i < 50; ++i) {
             const uint64_t gid = 0x50000ull + static_cast<uint64_t>(t * 1000 + i);
@@ -241,13 +247,13 @@ int ChildMode(const std::string& mode) {
         ManifestClient::StoreRequestCode(0xAA03, 1003);
         const std::string blob =
             ReadTestFile(fs::path(OmniPlatform::Paths::GetCacheDirectory()) / "manifest_request_codes.bin");
-        OMNI_CHECK(blob.size() == 12 + 3 * 16);
+        OMNI_CHECK(blob.size() == 12 + 3 * kRecSize);
         uint32_t magic = 0, version = 0, count = 0;
         std::memcpy(&magic, blob.data(), 4);
         std::memcpy(&version, blob.data() + 4, 4);
         std::memcpy(&count, blob.data() + 8, 4);
         OMNI_CHECK(magic == kMagic && version == kVersion);
-        OMNI_CHECK(count == 1); // header written on first append; rest appended raw
+        OMNI_CHECK(count == 3); // atomic full rewrite with exact count
         // A fresh reader (grandchild) must drain past the advisory count.
         OMNI_CHECK(RunSelfMode(g_selfPath, "appended", fs::path(OmniPlatform::Paths::GetCacheDirectory())) == 0);
         return 0;
