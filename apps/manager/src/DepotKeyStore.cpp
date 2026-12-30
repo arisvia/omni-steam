@@ -9,10 +9,12 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <regex>
 #include <spdlog/spdlog.h>
+#include <sstream>
 #include <string>
 #include <thread>
 #include <unordered_map>
@@ -48,7 +50,72 @@ std::vector<DepotKeyRecord> g_records;
 // so a local overlay never causes a slightly smaller remote DB to be ignored.
 size_t g_baseRecordCount = 0;
 
+// Keys from depotkeys_local.bin plus keys merged via the WebUI/API. Kept
+// separate from g_records so persisting the overlay never bakes the whole
+// 175k base DB (or config.vdf imports) into depotkeys_local.bin.
+std::map<uint32_t, DepotKeyRecord> g_overlayMap;
+std::string g_overlayPath;
+
 constexpr uint32_t kMaxRecordCount = 5000000;
+
+bool IsValidDepotKeyHex(const std::string& hex) {
+    if (hex.size() != 64)
+        return false;
+    bool anyNonZero = false;
+    for (char c : hex) {
+        if (!std::isxdigit(static_cast<unsigned char>(c)))
+            return false;
+        if (c != '0')
+            anyNonZero = true;
+    }
+    return anyNonZero;
+}
+
+bool WriteOverlayFileLocked(const std::string& path, std::string* errorOut) {
+    try {
+        fs::create_directories(fs::path(path).parent_path());
+        const std::string tmpPath = path + ".tmp";
+        {
+            std::ofstream out(tmpPath, std::ios::binary | std::ios::trunc);
+            if (!out) {
+                if (errorOut)
+                    *errorOut = "Cannot open overlay file for writing: " + tmpPath;
+                return false;
+            }
+            auto writeU32 = [&](uint32_t v) { out.write(reinterpret_cast<const char*>(&v), 4); };
+            writeU32(kOmkyMagic);
+            writeU32(kCurrentVersion);
+            writeU32(static_cast<uint32_t>(g_overlayMap.size()));
+            for (const auto& [id, rec] : g_overlayMap) {
+                (void)id;
+                out.write(reinterpret_cast<const char*>(&rec.depot_id), 4);
+                out.write(reinterpret_cast<const char*>(rec.key), 32);
+            }
+            if (!out) {
+                if (errorOut)
+                    *errorOut = "Failed writing overlay data";
+                return false;
+            }
+        }
+        std::error_code ec;
+        fs::rename(tmpPath, path, ec);
+        if (ec) {
+            fs::remove(path, ec);
+            ec.clear();
+            fs::rename(tmpPath, path, ec);
+        }
+        if (ec) {
+            if (errorOut)
+                *errorOut = "Failed to replace overlay file: " + ec.message();
+            return false;
+        }
+        return true;
+    } catch (const std::exception& e) {
+        if (errorOut)
+            *errorOut = e.what();
+        return false;
+    }
+}
 
 void MergeBatchRecords(std::vector<DepotKeyRecord> incoming, bool overwrite, size_t* addedOut) {
     if (incoming.empty())
@@ -137,10 +204,26 @@ bool ImportKeysFromLocalOverlay(const std::string& cacheDir, const std::string& 
         }
         const auto* recs = reinterpret_cast<const DepotKeyRecord*>(buffer.data() + sizeof(DepotKeyHeader));
         std::vector<DepotKeyRecord> batch(recs, recs + header->count);
+        for (const auto& rec : batch) {
+            g_overlayMap[rec.depot_id] = rec;
+        }
+        if (g_overlayPath.empty())
+            g_overlayPath = path;
         MergeBatchRecords(std::move(batch), /*overwrite=*/true, nullptr);
         spdlog::info("DepotKeyStore: Applied {} keys from local overlay ({})", header->count, path);
         applied = true;
         break; // first valid overlay wins
+    }
+    // Re-apply in-memory WebUI additions on top of a reloaded overlay file so
+    // a background remote refresh never drops manual keys.
+    if (!g_overlayMap.empty()) {
+        std::vector<DepotKeyRecord> pending;
+        pending.reserve(g_overlayMap.size());
+        for (const auto& [id, rec] : g_overlayMap) {
+            (void)id;
+            pending.push_back(rec);
+        }
+        MergeBatchRecords(std::move(pending), /*overwrite=*/true, nullptr);
     }
     return applied;
 }
@@ -372,6 +455,8 @@ DepotKeyStore::ScopedShutdown::~ScopedShutdown() {
 void DepotKeyStore::Initialize(const std::string& binFilePath) {
     std::lock_guard<std::mutex> lock(g_storeMutex);
     g_records.clear();
+    g_overlayMap.clear();
+    g_overlayPath.clear();
     g_initialized = true;
 
     std::string cacheDir = OmniPlatform::Paths::GetCacheDirectory();
@@ -439,6 +524,180 @@ void DepotKeyStore::Initialize(const std::string& binFilePath) {
     ImportKeysFromConfigVdf();
     ImportKeysFromLocalOverlay(cacheDir);
     spdlog::info("DepotKeyStore: Initialization completed with {} active depot keys.", g_records.size());
+}
+
+std::vector<DepotKeyStore::ParsedKeyEntry> DepotKeyStore::ParseKeyEntries(const std::string& text) {
+    std::vector<ParsedKeyEntry> out;
+    if (text.empty())
+        return out;
+
+    // Split into non-empty trimmed lines (forum pastes are almost always line-oriented).
+    std::vector<std::string> lines;
+    std::istringstream iss(text);
+    std::string rawLine;
+    while (std::getline(iss, rawLine)) {
+        while (!rawLine.empty() &&
+               (rawLine.back() == '\r' || rawLine.back() == '\n' || rawLine.back() == ' ' || rawLine.back() == '\t'))
+            rawLine.pop_back();
+        size_t first = rawLine.find_first_not_of(" \t");
+        if (first == std::string::npos)
+            continue;
+        lines.push_back(rawLine.substr(first));
+    }
+
+    auto addParsed = [&](uint32_t depotId, const std::string& hexRaw, const std::string& label) {
+        // Dedup within one paste: a repeated depotId replaces its earlier line
+        // (unless an invalid later line would clobber a valid earlier one).
+        for (auto it = out.begin(); it != out.end();) {
+            if (it->valid && it->depotId == depotId && depotId != 0) {
+                it = out.erase(it);
+            } else {
+                ++it;
+            }
+        }
+        ParsedKeyEntry entry;
+        entry.depotId = depotId;
+        entry.label = label.size() > 80 ? label.substr(0, 77) + "..." : label;
+        entry.keyHex = OmniPlatform::Encoding::ToLower(hexRaw);
+        entry.valid = depotId >= 1 && IsValidDepotKeyHex(entry.keyHex);
+        if (!entry.valid)
+            entry.keyHex = hexRaw;
+        out.push_back(std::move(entry));
+    };
+
+    const std::regex addappidRegex(R"(addappid\s*\(\s*(\d{1,10})\s*,\s*(?:\d+\s*,\s*)?["']?([0-9a-fA-F]{64}))",
+                                   std::regex::icase);
+    const std::regex pairRegex(R"((\d{1,10})\s*(?:"?\s*[:：=,\t]\s*"?|\s+)\s*([0-9a-fA-F]{64}))", std::regex::icase);
+    const std::regex bareIdRegex(R"(^[^\d]*(\d{1,10})[^\d]*$)");
+    const std::regex bareKeyRegex(R"(^[^0-9a-fA-F]*([0-9a-fA-F]{64})[^0-9a-fA-F]*$)", std::regex::icase);
+
+    for (size_t i = 0; i < lines.size(); ++i) {
+        const std::string& line = lines[i];
+        bool matchedAny = false;
+
+        for (auto it = std::sregex_iterator(line.begin(), line.end(), addappidRegex); it != std::sregex_iterator();
+             ++it) {
+            uint32_t id = 0;
+            try {
+                unsigned long long v = std::stoull((*it)[1].str());
+                id = v <= 0xFFFFFFFFull ? static_cast<uint32_t>(v) : 0;
+            } catch (...) {
+            }
+            addParsed(id, (*it)[2].str(), line);
+            matchedAny = true;
+        }
+        if (matchedAny)
+            continue;
+
+        for (auto it = std::sregex_iterator(line.begin(), line.end(), pairRegex); it != std::sregex_iterator(); ++it) {
+            uint32_t id = 0;
+            try {
+                unsigned long long v = std::stoull((*it)[1].str());
+                id = v <= 0xFFFFFFFFull ? static_cast<uint32_t>(v) : 0;
+            } catch (...) {
+            }
+            addParsed(id, (*it)[2].str(), line);
+            matchedAny = true;
+        }
+        if (matchedAny)
+            continue;
+
+        // Two-line formats: "123456:\nabcdef..." or VDF "123456"\n"DecryptionKey" "hex"
+        std::smatch keyOnlyMatch;
+        if (i + 1 < lines.size()) {
+            std::smatch idOnlyMatch;
+            std::smatch nextKeyMatch;
+            if (std::regex_match(line, idOnlyMatch, bareIdRegex) &&
+                std::regex_match(lines[i + 1], nextKeyMatch, bareKeyRegex)) {
+                uint32_t id = static_cast<uint32_t>(std::stoul(idOnlyMatch[1].str()));
+                addParsed(id, nextKeyMatch[1].str(), line + " -> " + lines[i + 1].substr(0, 30));
+                ++i;
+            }
+        }
+    }
+    return out;
+}
+
+std::vector<DepotKeyStore::KeyPreviewItem>
+DepotKeyStore::PreviewKeyEntries(const std::vector<ParsedKeyEntry>& entries) {
+    std::lock_guard<std::mutex> lock(g_storeMutex);
+    std::vector<KeyPreviewItem> result;
+    result.reserve(entries.size());
+    for (const auto& entry : entries) {
+        KeyPreviewItem item;
+        item.depotId = entry.depotId;
+        item.keyHex = entry.keyHex;
+        if (!entry.valid) {
+            item.status = "invalid";
+            result.push_back(std::move(item));
+            continue;
+        }
+        auto it = std::lower_bound(g_records.begin(), g_records.end(), entry.depotId,
+                                   [](const DepotKeyRecord& r, uint32_t id) { return r.depot_id < id; });
+        if (it == g_records.end() || it->depot_id != entry.depotId) {
+            item.status = "new";
+        } else {
+            item.existingKeyHex = OmniPlatform::Encoding::BytesToHex(it->key, 32);
+            item.status = (item.existingKeyHex == entry.keyHex) ? "same" : "conflict";
+        }
+        result.push_back(std::move(item));
+    }
+    return result;
+}
+
+bool DepotKeyStore::MergeLocalKeys(const std::vector<ParsedKeyEntry>& entries, bool overwrite, size_t* addedOut,
+                                   size_t* updatedOut, std::string* errorOut) {
+    std::lock_guard<std::mutex> lock(g_storeMutex);
+    if (!g_initialized) {
+        if (errorOut)
+            *errorOut = "DepotKeyStore is not initialized";
+        return false;
+    }
+    size_t added = 0, updated = 0;
+    std::vector<DepotKeyRecord> toAdd, toUpdate;
+    for (const auto& entry : entries) {
+        if (!entry.valid || !IsValidDepotKeyHex(entry.keyHex))
+            continue;
+        auto keyBytes = OmniPlatform::Encoding::HexToBytes(entry.keyHex);
+        if (keyBytes.size() != 32)
+            continue;
+        DepotKeyRecord rec;
+        rec.depot_id = entry.depotId;
+        std::memcpy(rec.key, keyBytes.data(), 32);
+
+        auto it = std::lower_bound(g_records.begin(), g_records.end(), entry.depotId,
+                                   [](const DepotKeyRecord& r, uint32_t id) { return r.depot_id < id; });
+        const bool exists = (it != g_records.end() && it->depot_id == entry.depotId);
+        if (!exists) {
+            toAdd.push_back(rec);
+            g_overlayMap[entry.depotId] = rec;
+            ++added;
+        } else if (std::memcmp(it->key, rec.key, 32) != 0) {
+            if (overwrite) {
+                toUpdate.push_back(rec);
+                g_overlayMap[entry.depotId] = rec;
+                ++updated;
+            }
+        }
+    }
+    MergeBatchRecords(std::move(toAdd), /*overwrite=*/false, nullptr);
+    MergeBatchRecords(std::move(toUpdate), /*overwrite=*/true, nullptr);
+
+    std::string overlayPath = g_overlayPath;
+    if (overlayPath.empty()) {
+        overlayPath = (fs::path(OmniPlatform::Paths::GetCacheDirectory()) / "depotkeys_local.bin").generic_string();
+        g_overlayPath = overlayPath;
+    }
+    if (!WriteOverlayFileLocked(overlayPath, errorOut)) {
+        return false;
+    }
+    if (addedOut)
+        *addedOut = added;
+    if (updatedOut)
+        *updatedOut = updated;
+    spdlog::info("DepotKeyStore: Merged local keys via API (added={}, updated={}, total={})", added, updated,
+                 g_records.size());
+    return true;
 }
 std::string DepotKeyStore::GetKeyForDepot(uint32_t depotId) {
     std::lock_guard<std::mutex> lock(g_storeMutex);

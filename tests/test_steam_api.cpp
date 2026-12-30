@@ -68,6 +68,16 @@ void TestRetiredAndMissingPics() {
     OMNI_CHECK(merged.retired);
     OMNI_CHECK(merged.name == "BSide: Olivia Lin");
 
+    // New-style PICS header_image with a hash subfolder resolves to the exact hashed URL.
+    const std::string hashedPics =
+        R"json({"data": {"3527290": {"common": {"name": "PEAK", "type": "Game", "header_image": {"english": "31bac6b2eccf09b368f5e95ce510bae2baf3cfcd/header.jpg"}}}}})json";
+    const auto picsHashed = Manager::SteamApi::ParsePicsAppDetails(hashedPics, 3527290);
+    OMNI_CHECK(picsHashed.headerImage == "https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/3527290/"
+                                         "31bac6b2eccf09b368f5e95ce510bae2baf3cfcd/header.jpg");
+    Manager::AppDetails emptyStore;
+    const auto mergedHashed = Manager::SteamApi::MergeAppDetails(emptyStore, picsHashed);
+    OMNI_CHECK(mergedHashed.headerImage == picsHashed.headerImage);
+
     const auto missing = Manager::SteamApi::ParsePicsAppDetails(R"json({"data":{}})json", 999999999);
     OMNI_CHECK(!missing.hasPics);
     OMNI_CHECK(!missing.isSuccess);

@@ -65,9 +65,12 @@ public:
         int statusCode = 0;
         std::string body;
         std::string error;
+        std::vector<std::string> setCookies; // Set-Cookie headers from the final response
     };
 
-    static Response Get(const std::string& url, int timeoutMs = 5000, const char* userAgent = nullptr);
+    // extraHeaders: optional raw "Name: value" header strings (e.g. Cookie / Referer).
+    static Response Get(const std::string& url, int timeoutMs = 5000, const char* userAgent = nullptr,
+                        const std::vector<std::string>& extraHeaders = {});
     static Response Post(const std::string& url, const std::string& body,
                          const std::string& contentType = "application/json", int timeoutMs = 5000,
                          const char* userAgent = nullptr);

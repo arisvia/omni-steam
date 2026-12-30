@@ -1,8 +1,13 @@
 #include "SteamApi.h"
 
+#include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cstdint>
+#include <future>
 #include <iomanip>
 #include <map>
+#include <mutex>
 #include <regex>
 #include <set>
 #include <spdlog/spdlog.h>
@@ -48,8 +53,53 @@ void AppendDlcIds(const std::string& idList, const char* source, bool availableO
     }
 }
 
+// Legacy CDN path fallback (only used for PICS-only apps when no header hash exists).
+std::string UnescapeJsonSlashes(std::string url) {
+    size_t pos = 0;
+    while ((pos = url.find("\\/", pos)) != std::string::npos) {
+        url.erase(pos, 1);
+        ++pos;
+    }
+    return url;
+}
+
 std::string CapsuleImageUrl(uint32_t appId) {
-    return std::string(OmniEndpoints::Steam::kImageCdnBase) + std::to_string(appId) + "/capsule_sm_120.jpg";
+    return "https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/" + std::to_string(appId) +
+           "/capsule_231x87.jpg";
+}
+
+// Extracts the inner data object from Steam's {"<appId>":{"success":true,"data":{...}}}
+// envelope. Previously callers queried the outer document and silently missed
+// name/header_image/short_description.
+std::string StoreDataBlock(const std::string& body, uint32_t appId) {
+    const std::string root = Json::ObjectText(body, std::to_string(appId));
+    if (root.empty() || !Json::GetBool(root, "success"))
+        return "";
+    return Json::ObjectText(root, "data");
+}
+
+// PICS common.header_image holds either "header.jpg" or "<hash>/header.jpg".
+// Build a URL on the store_item_assets CDN base using the exact hashed path.
+std::string PicsHeaderImageUrl(const std::string& commonBlock) {
+    const std::string headerObj = Json::ObjectText(commonBlock, "header_image");
+    std::string rel = Json::GetString(headerObj, "english");
+    if (rel.empty())
+        rel = Json::GetString(commonBlock, "header_image");
+    if (rel.empty())
+        return "";
+    if (rel.rfind("http://", 0) == 0 || rel.rfind("https://", 0) == 0)
+        return rel;
+    // Find the appid from "appid":"..." or caller prepends path separately.
+    return rel; // relative asset path; resolved by caller with appId
+}
+
+std::string ResolvePicsHeaderImage(const std::string& commonBlock, uint32_t appId) {
+    std::string rel = PicsHeaderImageUrl(commonBlock);
+    if (rel.empty())
+        return "";
+    if (rel.rfind("http://", 0) == 0 || rel.rfind("https://", 0) == 0)
+        return rel;
+    return "https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/" + std::to_string(appId) + "/" + rel;
 }
 
 // The exact "<appId>": { ... } root in a PICS document, braces included
@@ -97,7 +147,7 @@ std::vector<SearchResultItem> SteamApi::SearchStore(const std::string& query, co
                 SearchResultItem item;
                 item.appId = directId;
                 item.name = details.name;
-                item.tinyImage = CapsuleImageUrl(directId);
+                item.tinyImage = details.headerImage.empty() ? CapsuleImageUrl(directId) : details.headerImage;
                 results.push_back(item);
                 return results;
             }
@@ -142,7 +192,10 @@ std::vector<SearchResultItem> SteamApi::SearchStore(const std::string& query, co
                                 SearchResultItem item;
                                 item.appId = appId;
                                 item.name = std::move(name);
-                                item.tinyImage = CapsuleImageUrl(appId);
+                                // Use Steam's real tiny_image URL: it includes the
+                                // asset hash subfolder for new-style store assets.
+                                const std::string tiny = UnescapeJsonSlashes(Json::GetString(block, "tiny_image"));
+                                item.tinyImage = tiny.empty() ? CapsuleImageUrl(appId) : tiny;
                                 results.push_back(std::move(item));
                             }
                         }
@@ -192,21 +245,29 @@ AppDetails SteamApi::GetAppDetails(uint32_t appId, const std::string& language) 
 
     std::string url =
         std::string(OmniEndpoints::Steam::kAppDetailsApi) + "?appids=" + std::to_string(appId) + "&l=" + language;
+    const std::string picsUrl = std::string(OmniEndpoints::Steam::kSteamCmdInfoApi) + std::to_string(appId);
 
-    spdlog::info("SteamApi: Fetching app details: {}", url);
-    auto resp = OmniPlatform::Http::Get(url, 6000);
+    // Fetch store details and public PICS concurrently: previously serial
+    // 6s + 8s timeouts stacked to ~14s on slow networks.
+    spdlog::info("SteamApi: Fetching app details + PICS concurrently for {}", appId);
+    auto storeFuture = std::async(std::launch::async, [url]() { return OmniPlatform::Http::Get(url, 6000); });
+    auto picsFuture = std::async(std::launch::async, [picsUrl]() { return OmniPlatform::Http::Get(picsUrl, 8000); });
+    auto resp = storeFuture.get();
+    auto picsResp = picsFuture.get();
     if (resp.statusCode == 200 && !resp.body.empty() && resp.body.find("\"success\":true") != std::string::npos) {
         details.storeAvailable = true;
         details.isSuccess = true;
-        details.name = Json::GetString(resp.body, "name");
-        details.type = Json::GetString(resp.body, "type");
-        details.headerImage = Json::GetString(resp.body, "header_image");
-        details.description = Json::GetString(resp.body, "short_description");
+        const std::string dataBlock = StoreDataBlock(resp.body, appId);
+        const std::string& src = dataBlock.empty() ? resp.body : dataBlock;
+        details.name = Json::GetString(src, "name");
+        details.type = Json::GetString(src, "type");
+        details.headerImage = UnescapeJsonSlashes(Json::GetString(src, "header_image"));
+        details.description = Json::GetString(src, "short_description");
         details.nameSource = "store";
 
         std::regex dlcArrayRegex("\"dlc\"\\s*:\\s*\\[([^\\]]+)\\]");
         std::smatch dlcMatch;
-        if (std::regex_search(resp.body, dlcMatch, dlcArrayRegex) && dlcMatch.size() > 1) {
+        if (std::regex_search(src, dlcMatch, dlcArrayRegex) && dlcMatch.size() > 1) {
             AppendDlcIds(dlcMatch[1].str(), "store", true, details);
         }
     } else {
@@ -215,9 +276,6 @@ AppDetails SteamApi::GetAppDetails(uint32_t appId, const std::string& language) 
 
     // Public PICS metadata retains pre-order and delisted DLC that store details
     // omit. Query it for every application, not only after a store failure.
-    std::string picsUrl = std::string(OmniEndpoints::Steam::kSteamCmdInfoApi) + std::to_string(appId);
-    spdlog::info("SteamApi: Fetching public PICS details from {}", picsUrl);
-    auto picsResp = OmniPlatform::Http::Get(picsUrl, 8000);
     spdlog::info("SteamApi: Public PICS response for {} (HTTP {}, {} bytes, error='{}')", appId, picsResp.statusCode,
                  picsResp.body.size(), picsResp.error);
     if (picsResp.statusCode == 200 && !picsResp.body.empty()) {
@@ -225,6 +283,8 @@ AppDetails SteamApi::GetAppDetails(uint32_t appId, const std::string& language) 
         if (pics.hasPics) {
             details = MergeAppDetails(details, pics);
         }
+        // Reuse the SAME PICS response for depots instead of a second 8s HTTP GET.
+        details.depots = ParsePicsDepots(picsResp.body, appId);
     }
 
     spdlog::info("SteamApi: Parsed details for {} ({}): {} DLCs found", details.name, appId, details.dlcAppIds.size());
@@ -243,6 +303,63 @@ std::string SteamApi::GetPicsAppName(uint32_t appId) {
     return ParsePicsAppDetails(resp.body, appId).name;
 }
 
+void SteamApi::FillMissingDlcNames(std::vector<DlcInfo>& dlcList) {
+    static std::mutex cacheMutex;
+    static std::map<uint32_t, std::string> nameCache;
+    std::vector<uint32_t> missing;
+    {
+        std::lock_guard<std::mutex> lock(cacheMutex);
+        for (auto& dlc : dlcList) {
+            if (dlc.name.rfind("DLC ", 0) != 0)
+                continue;
+            auto it = nameCache.find(dlc.dlcId);
+            if (it != nameCache.end()) {
+                if (!it->second.empty())
+                    dlc.name = it->second;
+            } else {
+                missing.push_back(dlc.dlcId);
+            }
+        }
+    }
+    if (missing.empty())
+        return;
+
+    // Fetch uncached DLC names concurrently (bounded to 8 workers) instead of
+    // serial 6s-timeout HTTP requests that used to stall appdetails for a minute.
+    std::vector<std::string> fetched(missing.size());
+    std::atomic<size_t> nextIndex{0};
+    std::vector<std::future<void>> workers;
+    const size_t workerCount = std::min<size_t>(8, missing.size());
+    for (size_t w = 0; w < workerCount; ++w) {
+        workers.push_back(std::async(std::launch::async, [&, fetchedPtr = &fetched]() mutable {
+            while (true) {
+                size_t idx = nextIndex.fetch_add(1);
+                if (idx >= missing.size())
+                    break;
+                try {
+                    (*fetchedPtr)[idx] = GetPicsAppName(missing[idx]);
+                } catch (...) {
+                }
+            }
+        }));
+    }
+    for (auto& f : workers)
+        f.wait();
+
+    std::lock_guard<std::mutex> lock(cacheMutex);
+    for (size_t i = 0; i < missing.size(); ++i) {
+        if (nameCache.size() > 10000)
+            nameCache.clear();
+        nameCache[missing[i]] = fetched[i];
+        if (!fetched[i].empty()) {
+            for (auto& dlc : dlcList) {
+                if (dlc.dlcId == missing[i])
+                    dlc.name = fetched[i];
+            }
+        }
+    }
+}
+
 AppDetails SteamApi::ParsePicsAppDetails(const std::string& json, uint32_t appId) {
     AppDetails pics;
     pics.appId = appId;
@@ -259,6 +376,7 @@ AppDetails SteamApi::ParsePicsAppDetails(const std::string& json, uint32_t appId
     const std::string extended = Json::ObjectText(block, "extended");
     pics.name = Json::GetString(common, "name");
     pics.type = Json::GetString(common, "type");
+    pics.headerImage = ResolvePicsHeaderImage(common, appId);
     pics.retired = Json::GetString(common, "app_retired_publisher_request") == "1";
     const std::string dlcList = Json::GetString(extended, "listofdlc");
     if (!dlcList.empty()) {
@@ -275,6 +393,9 @@ AppDetails SteamApi::MergeAppDetails(const AppDetails& store, const AppDetails& 
         merged.name = pics.name;
         merged.type = pics.type;
         merged.nameSource = pics.nameSource;
+    }
+    if (merged.headerImage.empty()) {
+        merged.headerImage = pics.headerImage;
     }
     std::map<uint32_t, DlcInfo> unique;
     for (const auto& dlc : store.dlcList) {

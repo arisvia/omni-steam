@@ -32,5 +32,26 @@ public:
     static std::unordered_map<uint32_t, std::string>
     FindKeysForUnlock(uint32_t appId, const std::vector<uint32_t>& dlcAppIds = {},
                       const std::vector<uint32_t>& officialDepotIds = {});
+
+    struct ParsedKeyEntry {
+        uint32_t depotId = 0;
+        std::string keyHex; // normalized lowercase 64-hex when valid
+        bool valid = false;
+        std::string label; // raw snippet for UI display
+    };
+    struct KeyPreviewItem {
+        uint32_t depotId = 0;
+        std::string keyHex;
+        std::string existingKeyHex;
+        std::string status; // "new" | "same" | "conflict" | "invalid"
+    };
+    // Parses pasted text: "depotId: hex", "depotId hex", "addappid(...)" Lua lines, or VDF blocks.
+    static std::vector<ParsedKeyEntry> ParseKeyEntries(const std::string& text);
+    static std::vector<KeyPreviewItem> PreviewKeyEntries(const std::vector<ParsedKeyEntry>& entries);
+    // Persists accepted entries into the local overlay (depotkeys_local.bin) and
+    // updates the in-memory store immediately. Existing different keys are only
+    // replaced when overwrite == true.
+    static bool MergeLocalKeys(const std::vector<ParsedKeyEntry>& entries, bool overwrite, size_t* addedOut,
+                               size_t* updatedOut, std::string* errorOut = nullptr);
 };
 } // namespace Manager

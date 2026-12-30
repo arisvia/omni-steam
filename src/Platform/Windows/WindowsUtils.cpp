@@ -270,11 +270,18 @@ void ReadWinHttpBody(HINTERNET hRequest, std::string& body) {
 }
 } // namespace
 
-Http::Response Http::Get(const std::string& url, int timeoutMs, const char* userAgent) {
+Http::Response Http::Get(const std::string& url, int timeoutMs, const char* userAgent,
+                         const std::vector<std::string>& extraHeaders) {
     Response res;
     if (url.empty()) {
         res.error = "URL is empty";
         return res;
+    }
+
+    std::wstring additionalHeaders;
+    for (const auto& h : extraHeaders) {
+        additionalHeaders += Encoding::Utf8ToWide(h);
+        additionalHeaders += L"\r\n";
     }
 
     std::string currentUrl = url;
@@ -290,8 +297,10 @@ Http::Response Http::Get(const std::string& url, int timeoutMs, const char* user
         DWORD redirectPolicy = WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP;
         WinHttpSetOption(handles.request, WINHTTP_OPTION_REDIRECT_POLICY, &redirectPolicy, sizeof(redirectPolicy));
 
-        BOOL bResults =
-            WinHttpSendRequest(handles.request, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0);
+        BOOL bResults = WinHttpSendRequest(
+            handles.request, additionalHeaders.empty() ? WINHTTP_NO_ADDITIONAL_HEADERS : additionalHeaders.c_str(),
+            additionalHeaders.empty() ? 0 : static_cast<DWORD>(additionalHeaders.length()), WINHTTP_NO_REQUEST_DATA, 0,
+            0, 0);
         if (bResults) {
             bResults = WinHttpReceiveResponse(handles.request, nullptr);
         }
@@ -302,6 +311,18 @@ Http::Response Http::Get(const std::string& url, int timeoutMs, const char* user
             WinHttpQueryHeaders(handles.request, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
                                 WINHTTP_HEADER_NAME_BY_INDEX, &statusCode, &size, WINHTTP_NO_HEADER_INDEX);
             res.statusCode = static_cast<int>(statusCode);
+            if (statusCode < 300 || statusCode >= 400) {
+                DWORD idx = 0;
+                while (true) {
+                    std::vector<wchar_t> buf(2048, 0);
+                    DWORD bufBytes = static_cast<DWORD>(buf.size() * sizeof(wchar_t));
+                    if (!WinHttpQueryHeaders(handles.request, WINHTTP_QUERY_SET_COOKIE, WINHTTP_HEADER_NAME_BY_INDEX,
+                                             buf.data(), &bufBytes, &idx)) {
+                        break;
+                    }
+                    res.setCookies.push_back(Encoding::WideToUtf8(buf.data()));
+                }
+            }
 
             // Handle HTTP Redirects (301, 302, 303, 307, 308) across domains (e.g. GitHub to CDN)
             if (statusCode >= 300 && statusCode < 400) {

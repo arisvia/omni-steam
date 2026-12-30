@@ -3,6 +3,8 @@
 #include <limits>
 #include <memory>
 #include <string>
+#include <strings.h>
+#include <vector>
 
 #include "OmniPlatform/OmniEndpoints.h"
 #include "OmniPlatform/OmniPlatform.h"
@@ -78,7 +80,25 @@ bool Http::IsInsecureTlsAllowed() {
     return g_httpAllowInsecureTls.load(std::memory_order_relaxed);
 }
 
-Http::Response Http::Get(const std::string& url, int timeoutMs, const char* userAgent) {
+namespace {
+size_t CaptureHeaderLine(char* buffer, size_t size, size_t nitems, void* userdata) {
+    const size_t total = size * nitems;
+    auto* out = static_cast<std::vector<std::string>*>(userdata);
+    if (buffer && total > 11 && strncasecmp(buffer, "set-cookie:", 11) == 0) {
+        size_t start = 11;
+        while (start < total && (buffer[start] == ' ' || buffer[start] == '\t'))
+            ++start;
+        size_t end = total;
+        while (end > start && (buffer[end - 1] == '\r' || buffer[end - 1] == '\n'))
+            --end;
+        out->emplace_back(buffer + start, end - start);
+    }
+    return total;
+}
+} // namespace
+
+Http::Response Http::Get(const std::string& url, int timeoutMs, const char* userAgent,
+                         const std::vector<std::string>& extraHeaders) {
     Http::Response response;
     if (url.empty()) {
         response.error = "URL is empty";
@@ -94,7 +114,22 @@ Http::Response Http::Get(const std::string& url, int timeoutMs, const char* user
         response.error = "curl_easy_init failed";
         return response;
     }
+    curl_slist* rawHeaders = nullptr;
+    for (const auto& h : extraHeaders) {
+        curl_slist* next = curl_slist_append(rawHeaders, h.c_str());
+        if (!next)
+            break; // out of memory: keep the list built so far
+        rawHeaders = next;
+    }
+    // curl_slist_append returns the same head pointer on append; resetting a
+    // unique_ptr with that same pointer frees the list and stores a dangling one.
+    CurlHeaders headers(rawHeaders, &curl_slist_free_all);
     ConfigureCommon(curl.get(), url, timeoutMs, userAgent, response);
+    if (headers.get()) {
+        curl_easy_setopt(curl.get(), CURLOPT_HTTPHEADER, headers.get());
+    }
+    curl_easy_setopt(curl.get(), CURLOPT_HEADERFUNCTION, CaptureHeaderLine);
+    curl_easy_setopt(curl.get(), CURLOPT_HEADERDATA, &response.setCookies);
 
     Perform(curl.get(), response);
     return response;

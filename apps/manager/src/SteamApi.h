@@ -36,6 +36,7 @@ struct AppDetails {
     std::string description;
     std::vector<uint32_t> dlcAppIds;
     std::vector<DlcInfo> dlcList;
+    std::vector<AppDepotInfo> depots; // populated from PICS in GetAppDetails (no extra HTTP round-trip)
     bool isSuccess = false;
     bool storeAvailable = true;
     bool retired = false;
@@ -53,6 +54,8 @@ public:
     static std::vector<AppDepotInfo> GetAppDepots(uint32_t appId);
     static std::vector<AppDepotInfo> ParsePicsDepots(const std::string& json, uint32_t appId);
     static std::string GetPicsAppName(uint32_t appId);
+    // Resolves missing DLC names concurrently with a thread-safe memory cache.
+    static void FillMissingDlcNames(std::vector<DlcInfo>& dlcList);
 };
 
 } // namespace Manager

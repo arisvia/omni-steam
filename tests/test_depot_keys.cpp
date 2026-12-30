@@ -2,6 +2,7 @@
 #include "omni_check.h"
 
 #include <cstdint>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -151,11 +152,87 @@ void TestDepotKeyLocalOverlay() {
     std::cout << "[PASS] TestDepotKeyLocalOverlay\n";
 }
 
+void TestKeyParsePreviewAndMerge() {
+    ScopedTempDir tempDir("test_omnisteam_key_merge");
+#ifdef _WIN32
+    _putenv_s("OMNISTEAM_CACHE_DIR", tempDir.path().generic_string().c_str());
+#else
+    setenv("OMNISTEAM_CACHE_DIR", tempDir.path().generic_string().c_str(), 1);
+#endif
+
+    const std::string kNew = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    const std::string kOther = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
+    const std::string text = "123456789: " + kNew + "\n" + "234567890  " + kOther + "\n" + "addappid(345678901, 1, \"" +
+                             kNew + "\")\n" + "345678901\n" + kNew + "\n"; // two-line format
+
+    const auto parsed = Manager::DepotKeyStore::ParseKeyEntries(text);
+    OMNI_CHECK(parsed.size() == 3);
+    OMNI_CHECK(parsed[0].valid && parsed[0].depotId == 123456789);
+    OMNI_CHECK(parsed[2].depotId == 345678901);
+
+    // Initialize an isolated base file (no overlay next to it)
+    const fs::path baseBin = tempDir.path() / "base_isolated.bin";
+    {
+        std::ofstream out(baseBin, std::ios::binary | std::ios::trunc);
+        auto w32 = [&](uint32_t v) { out.write(reinterpret_cast<const char*>(&v), 4); };
+        w32(0x594B4D4F);
+        w32(1);
+        w32(1);
+        w32(777777777); // existing key entry
+        uint8_t zeros32[32];
+        for (int i = 0; i < 32; ++i)
+            zeros32[i] = static_cast<uint8_t>(0xA0 + i);
+        out.write(reinterpret_cast<const char*>(zeros32), 32);
+    }
+    Manager::DepotKeyStore::Initialize(baseBin.generic_string());
+
+    auto prev = Manager::DepotKeyStore::PreviewKeyEntries(parsed);
+    OMNI_CHECK(prev.size() == 3);
+    OMNI_CHECK(prev[0].status == "new");
+    OMNI_CHECK(prev[1].status == "new");
+
+    size_t added = 0, updated = 0;
+    std::string err;
+    OMNI_CHECK(Manager::DepotKeyStore::MergeLocalKeys(parsed, false, &added, &updated, &err));
+    OMNI_CHECK(added == 3 && updated == 0);
+    OMNI_CHECK(Manager::DepotKeyStore::GetKeyForDepot(123456789) == kNew);
+    OMNI_CHECK(Manager::DepotKeyStore::GetKeyForDepot(777777777).size() == 64);
+
+    // Overlay file on disk must contain ONLY the 3 custom keys, not base records.
+    const fs::path ovPath = tempDir.path() / "depotkeys_local.bin";
+    OMNI_CHECK(fs::is_regular_file(ovPath));
+    OMNI_CHECK(fs::file_size(ovPath) == 12 + 3 * 36);
+
+    // Conflict case: existing depot 777777777 differs, must be rejected when overwrite=false
+    auto existingHex = Manager::DepotKeyStore::GetKeyForDepot(777777777);
+    auto conflictParsed = Manager::DepotKeyStore::ParseKeyEntries("777777777: " + kNew);
+    auto conflictPrev = Manager::DepotKeyStore::PreviewKeyEntries(conflictParsed);
+    OMNI_CHECK(conflictPrev.size() == 1 && conflictPrev[0].status == "conflict");
+    added = updated = 0;
+    OMNI_CHECK(Manager::DepotKeyStore::MergeLocalKeys(conflictParsed, false, &added, &updated, &err));
+    OMNI_CHECK(added == 0 && updated == 0);
+    OMNI_CHECK(Manager::DepotKeyStore::GetKeyForDepot(777777777) == existingHex);
+
+    // With overwrite=true it replaces and persists
+    OMNI_CHECK(Manager::DepotKeyStore::MergeLocalKeys(conflictParsed, true, &added, &updated, &err));
+    OMNI_CHECK(updated == 1);
+    OMNI_CHECK(Manager::DepotKeyStore::GetKeyForDepot(777777777) == kNew);
+    (void)kOther;
+
+#ifdef _WIN32
+    _putenv_s("OMNISTEAM_CACHE_DIR", "");
+#else
+    unsetenv("OMNISTEAM_CACHE_DIR");
+#endif
+    std::cout << "[PASS] TestKeyParsePreviewAndMerge\n";
+}
+
 int main() {
     std::cout << "Running OmniSteam DepotKeyStore Tests...\n";
     TestDepotKeyStoreInvalidPaths();
     TestDepotKeyStore();
     TestDepotKeyLocalOverlay();
+    TestKeyParsePreviewAndMerge();
     // Join the background refresh before returning: it rewrites the global
     // record vector, and letting it run into static destruction segfaulted
     // once the database grew to ~176k entries.

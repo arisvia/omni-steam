@@ -44,7 +44,7 @@ const char* kRawIndexHtml = R"rawhtml(<!DOCTYPE html>
             --radius: 22px;
             --radius-md: 16px;
             --radius-sm: 12px;
-            --glass-blur: blur(26px) saturate(160%);
+            --glass-blur: blur(14px) saturate(135%);
             --shadow-glass: 0 20px 50px -20px rgba(0, 0, 0, 0.65), 0 1px 0 0 rgba(255, 255, 255, 0.06) inset;
             --ease-spring: cubic-bezier(0.22, 1.25, 0.36, 1);
             --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
@@ -74,13 +74,16 @@ const char* kRawIndexHtml = R"rawhtml(<!DOCTYPE html>
         .orb {
             position: absolute;
             border-radius: 50%;
-            filter: blur(95px);
-            opacity: 0.42;
-            will-change: transform;
+            /* No CSS blur(): radial-gradient already has a soft falloff. Using
+               blur(95px) under backdrop-filter forced full-screen re-blurring. */
+            opacity: 0.3;
         }
-        .orb-1 { width: 560px; height: 560px; left: -110px; top: -160px; background: radial-gradient(circle, #0ea5e9 0%, transparent 70%); animation: drift1 22s ease-in-out infinite alternate; }
-        .orb-2 { width: 620px; height: 620px; right: -160px; top: -120px; background: radial-gradient(circle, #6366f1 0%, transparent 70%); opacity: 0.36; animation: drift2 27s ease-in-out infinite alternate; }
-        .orb-3 { width: 520px; height: 520px; left: 38%; bottom: -240px; background: radial-gradient(circle, #10b981 0%, transparent 70%); opacity: 0.24; animation: drift3 25s ease-in-out infinite alternate; }
+        /* Static ambient glow: an animated backdrop behind backdrop-filter
+           forces Chrome to re-blur every glass panel on every frame (13 FPS).
+           Pointer-tracked highlights (.glass::before) stay interactive. */
+        .orb-1 { width: 760px; height: 760px; left: -180px; top: -220px; background: radial-gradient(circle, rgba(14,165,233,0.85) 0%, rgba(14,165,233,0) 68%); }
+        .orb-2 { width: 820px; height: 820px; right: -220px; top: -180px; background: radial-gradient(circle, rgba(99,102,241,0.8) 0%, rgba(99,102,241,0) 68%); }
+        .orb-3 { width: 700px; height: 700px; left: 36%; bottom: -280px; background: radial-gradient(circle, rgba(16,185,129,0.75) 0%, rgba(16,185,129,0) 68%); opacity: 0.2; }
         @keyframes drift1 { to { transform: translate(140px, 90px) scale(1.15); } }
         @keyframes drift2 { to { transform: translate(-160px, 120px) scale(1.1); } }
         @keyframes drift3 { to { transform: translate(-120px, -110px) scale(1.2); } }
@@ -95,9 +98,10 @@ const char* kRawIndexHtml = R"rawhtml(<!DOCTYPE html>
         /* Shared liquid glass surface with pointer-tracking specular highlight */
         .glass {
             position: relative;
-            background: linear-gradient(145deg, rgba(30, 42, 68, 0.5) 0%, rgba(13, 20, 35, 0.58) 100%);
-            backdrop-filter: var(--glass-blur);
-            -webkit-backdrop-filter: var(--glass-blur);
+            /* Frosted-gradient surface instead of live backdrop-filter: visually
+               identical over the static aurora backdrop, but eliminates per-frame
+               CPU Gaussian blurs when modals or dropdowns stack on top. */
+            background: linear-gradient(145deg, rgba(25, 38, 66, 0.86) 0%, rgba(13, 21, 37, 0.9) 100%);
             border: 1px solid var(--border);
             box-shadow: var(--shadow-glass);
         }
@@ -201,18 +205,11 @@ const char* kRawIndexHtml = R"rawhtml(<!DOCTYPE html>
         .dot { position: relative; width: 8px; height: 8px; border-radius: 50%; background: var(--text-sub); flex-shrink: 0; transition: background 0.3s ease; }
         .dot.online { background: var(--success); box-shadow: 0 0 10px rgba(52, 211, 153, 0.75); }
         .dot.warning { background: var(--warning); box-shadow: 0 0 10px rgba(251, 191, 36, 0.65); }
-        .dot.online::after, .dot.warning::after {
-            content: "";
-            position: absolute;
-            inset: -4px;
-            border-radius: 50%;
-            border: 1.5px solid currentColor;
-            opacity: 0;
-            animation: pingRing 2.4s cubic-bezier(0, 0, 0.2, 1) infinite;
-        }
-        .dot.online::after { color: var(--success); }
-        .dot.warning::after { color: var(--warning); }
-        @keyframes pingRing { 0% { transform: scale(0.6); opacity: 0.75; } 80%, 100% { transform: scale(1.9); opacity: 0; } }
+        /* Static soft glow instead of a continuously scaling ping ring: an
+           animated pseudo-element inside a backdrop-filtered surface forced
+           the whole glass panel to re-blur its backdrop every frame (20 FPS). */
+        .dot.online { box-shadow: 0 0 0 3px rgba(52, 211, 153, 0.14), 0 0 10px rgba(52, 211, 153, 0.7); }
+        .dot.warning { box-shadow: 0 0 0 3px rgba(251, 191, 36, 0.14), 0 0 10px rgba(251, 191, 36, 0.6); }
 
         /* Core Banner */
         .core-panel {
@@ -313,8 +310,7 @@ const char* kRawIndexHtml = R"rawhtml(<!DOCTYPE html>
         /* Form controls */
         select, input[type="text"], input[type="password"] {
             background: rgba(6, 11, 22, 0.62);
-            backdrop-filter: blur(10px);
-            -webkit-backdrop-filter: blur(10px);
+            background: rgba(11, 19, 35, 0.92);
             border: 1px solid var(--border);
             color: var(--text-main);
             border-radius: var(--radius-sm);
@@ -337,7 +333,7 @@ const char* kRawIndexHtml = R"rawhtml(<!DOCTYPE html>
             display: inline-flex; align-items: center; justify-content: space-between; gap: 10px;
             width: 100%; min-width: 148px;
             background: rgba(8, 15, 28, 0.68);
-            backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
+            background: rgba(11, 19, 35, 0.92);
             border: 1px solid var(--border); color: var(--text-main);
             border-radius: var(--radius-sm); padding: 9px 12px; font-size: 12.5px; font-weight: 600;
             box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
@@ -356,7 +352,7 @@ const char* kRawIndexHtml = R"rawhtml(<!DOCTYPE html>
             min-width: 148px; width: 160px; max-width: 260px;
             padding: 6px; border-radius: 15px;
             background: linear-gradient(155deg, rgba(24, 36, 60, 0.88), rgba(11, 19, 34, 0.94));
-            backdrop-filter: blur(32px) saturate(180%); -webkit-backdrop-filter: blur(32px) saturate(180%);
+            /* no backdrop-filter for zero-compositing-cost glass look */
             border: 1px solid rgba(255, 255, 255, 0.14);
             box-shadow: 0 20px 50px -12px rgba(0, 0, 0, 0.78), 0 0 0 1px rgba(56, 189, 248, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.1);
             display: none; flex-direction: column; gap: 3px;
@@ -604,28 +600,26 @@ const char* kRawIndexHtml = R"rawhtml(<!DOCTYPE html>
         /* Modals with liquid glass & spring entrance */
         .modal-mask {
             position: fixed; inset: 0;
-            background: rgba(4, 7, 14, 0.62);
-            backdrop-filter: blur(16px) saturate(130%);
-            -webkit-backdrop-filter: blur(16px) saturate(130%);
+            /* No backdrop-filter on the full-screen mask: fading in a blurred
+               full-screen layer forces a full-viewport CPU Gaussian blur per frame. */
+            background: rgba(5, 10, 20, 0.72);
             display: none; align-items: center; justify-content: center;
             z-index: 1000; padding: 20px;
         }
-        .modal-mask.open { display: flex; animation: fadeIn 0.25s ease both; }
+        .modal-mask.open { display: flex; animation: fadeIn 0.18s ease-out both; }
         @keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }
         @keyframes modalPop {
-            from { opacity: 0; transform: translateY(26px) scale(0.93); }
-            to { opacity: 1; transform: translateY(0) scale(1); }
+            from { opacity: 0; transform: translateY(8px); }
+            to { opacity: 1; transform: translateY(0); }
         }
         .modal-box {
-            background: linear-gradient(155deg, rgba(26, 37, 61, 0.86), rgba(12, 19, 33, 0.9));
-            backdrop-filter: blur(36px) saturate(170%);
-            -webkit-backdrop-filter: blur(36px) saturate(170%);
+            background: linear-gradient(155deg, rgba(26, 37, 61, 0.97), rgba(12, 19, 33, 0.98));
             border: 1px solid rgba(255, 255, 255, 0.12);
             border-radius: 26px;
             width: 100%; max-width: 640px; max-height: 88dvh;
             overflow: hidden; display: flex; flex-direction: column; position: relative;
             box-shadow: 0 32px 90px -20px rgba(0, 0, 0, 0.85), 0 1px 0 rgba(255, 255, 255, 0.08) inset;
-            animation: modalPop 0.45s var(--ease-spring) both;
+            animation: modalPop 0.2s cubic-bezier(0.16, 1, 0.3, 1) both;
         }
         .modal-banner { position: relative; width: 100%; height: 215px; background: linear-gradient(135deg, #0f172a, #1e293b); flex-shrink: 0; overflow: hidden; }
         .modal-banner::after { content: ""; position: absolute; inset: 0; background: linear-gradient(to top, rgba(15, 23, 42, 0.92), transparent 48%); pointer-events: none; }
@@ -698,6 +692,50 @@ const char* kRawIndexHtml = R"rawhtml(<!DOCTYPE html>
             .list-row { flex-wrap: wrap; }
             .btn-group { width: 100%; justify-content: flex-start; }
         }
+        .key-badge {
+            display: inline-flex; align-items: center; gap: 4px;
+            font-size: 10.5px; font-weight: 600; line-height: 1;
+            padding: 4px 8px; border-radius: 999px;
+            border: 1px solid rgba(148, 163, 184, 0.2);
+            background: rgba(148, 163, 184, 0.1); color: var(--text-muted);
+            white-space: nowrap; vertical-align: middle;
+        }
+        .key-badge.has-key {
+            color: #34d399; background: rgba(52, 211, 153, 0.12);
+            border-color: rgba(52, 211, 153, 0.3);
+        }
+        .key-badge.partial {
+            color: #fbbf24; background: rgba(251, 191, 36, 0.12);
+            border-color: rgba(251, 191, 36, 0.3);
+        }
+        .status-pill.clickable { cursor: pointer; transition: border-color .2s, background .2s; }
+        .status-pill.clickable:hover { border-color: rgba(125, 211, 252, 0.5); background: rgba(56, 189, 248, 0.12); }
+
+        .key-paste-area {
+            width: 100%; min-height: 130px; resize: vertical;
+            padding: 11px 13px; border-radius: 12px;
+            background: rgba(15, 23, 42, 0.62);
+            border: 1px solid rgba(148, 163, 184, 0.22);
+            color: var(--text-main, #e2e8f0); font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+            font-size: 12px; line-height: 1.6; outline: none;
+            transition: border-color .2s, box-shadow .2s;
+        }
+        .key-paste-area:focus { border-color: rgba(56, 189, 248, 0.65); box-shadow: 0 0 0 3px rgba(56, 189, 248, 0.12); }
+        .key-preview-list {
+            display: flex; flex-direction: column; gap: 6px;
+            max-height: 250px; overflow-y: auto; margin-top: 12px; padding-right: 4px;
+        }
+        .key-preview-item {
+            display: flex; flex-direction: column; gap: 3px;
+            padding: 8px 11px; border-radius: 10px; font-size: 11.5px;
+            background: rgba(15, 23, 42, 0.48); border: 1px solid rgba(148, 163, 184, 0.14);
+        }
+        .key-preview-item.new { border-color: rgba(52, 211, 153, 0.35); }
+        .key-preview-item.conflict { border-color: rgba(251, 191, 36, 0.45); }
+        .key-preview-item.invalid { opacity: 0.65; }
+        .key-mono { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; word-break: break-all; }
+        .key-summary-chips { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 10px; font-size: 11.5px; }
+
         @media (prefers-reduced-motion: reduce) {
             *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; scroll-behavior: auto !important; }
         }
@@ -725,6 +763,10 @@ const char* kRawIndexHtml = R"rawhtml(<!DOCTYPE html>
             </div>
             <div class="status-indicators">
                 <button class="btn-secondary nav-btn" id="langToggleBtn" onclick="toggleLanguage()">🌐 EN</button>
+                <button class="btn-secondary nav-btn" onclick="openKeyModal()" title="Depot Key Toolbox">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/></svg>
+                    <span data-i18n="keyToolBtn">Key 工具箱</span>
+                </button>
                 <button class="btn-secondary nav-btn" onclick="openCloudModal()">
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/></svg>
                     <span data-i18n="cloudBtn">云存档设置</span>
@@ -742,7 +784,7 @@ const char* kRawIndexHtml = R"rawhtml(<!DOCTYPE html>
                     <span id="steamDot" class="dot"></span>
                     <span id="steamStatusText">Steam: ...</span>
                 </div>
-                <div class="status-pill" title="Depot Key Database">
+                <div class="status-pill clickable" onclick="openKeyModal()" title="点击查询 / 合并 Depot Keys" data-i18n-title="depotKeyPillTitle">
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="7.5" cy="15.5" r="5.5"/><path d="m21 2-9.6 9.6M15.5 7.5l3 3L22 7l-3-3"/></svg>
                     <span id="depotKeyStatus">Depot Keys: 0</span>
                 </div>
@@ -858,11 +900,12 @@ const char* kRawIndexHtml = R"rawhtml(<!DOCTYPE html>
                         <h2 id="modalTitle" style="font-size:19px; font-weight:800; letter-spacing:-0.02em;">Game Details</h2>
                         <div class="modal-meta-row">
                             <span id="modalAppId" class="status-pill" style="padding:3px 10px; font-size:11px; color:var(--primary);">AppID: -</span>
+                            <span id="modalKeyBadge" class="key-badge" style="display:none;"></span>
                             <a id="btnSteamDb" href="#" target="_blank" rel="noopener" class="btn btn-secondary btn-sm">📊 SteamDB</a>
                             <a id="btnSteamStore" href="#" target="_blank" rel="noopener" class="btn btn-secondary btn-sm">🛍️ Store</a>
                         </div>
                     </div>
-                    <button class="btn-primary" id="modalUnlockBtn" style="padding:10px 18px;"><span data-i18n="btnUnlock">一键解锁</span></button>
+                    <div style="display:flex; gap:8px; align-items:center;"><button class="btn-secondary" id="modalSearchLibBtn" style="padding:9px 12px; font-size:12px;" onclick="searchGameInLuaLibrary()">🔍 <span data-i18n="searchInLibBtn">搜宝库 Lua</span></button><button class="btn-primary" id="modalUnlockBtn" style="padding:10px 18px;"><span data-i18n="btnUnlock">一键解锁</span></button></div>
                 </div>
                 <p id="modalDesc" style="font-size:12.5px; color:var(--text-muted); line-height:1.65; max-height:96px; overflow-y:auto;"></p>
                 <div>
@@ -870,6 +913,67 @@ const char* kRawIndexHtml = R"rawhtml(<!DOCTYPE html>
                     <div id="modalDlcList" class="dlc-chip-list">
                         <div class="empty-placeholder" style="padding:10px;">未包含独立 DLC</div>
                     </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Depot Key Toolbox Modal -->
+    <div class="modal-mask" id="keyModal" onclick="if(event.target===this)closeKeyModal()">
+        <div class="modal-box glass" style="max-width:720px;">
+            <div class="modal-header" style="display:flex;justify-content:space-between;align-items:center; padding-bottom:8px;">
+                <h3 style="margin:0;">🔑 <span data-i18n="keyModalTitle">Depot Key 查询与合并</span></h3>
+                <button class="modal-close-btn" style="position:static;" onclick="closeKeyModal()">✕</button>
+            </div>
+            <div style="padding: 0 20px 20px 20px;">
+                <div class="key-tabs" style="display:flex; gap:8px; margin-bottom:12px; border-bottom:1px solid rgba(148,163,184,0.15); padding-bottom:10px;">
+                    <button class="btn-primary btn-sm" id="keyTabLocalBtn" onclick="switchKeyTab('local')">📥 <span data-i18n="keyTabLocal">本地导入 / 粘贴</span></button>
+                    <button class="btn-secondary btn-sm" id="keyTabOnlineBtn" onclick="switchKeyTab('online')">🌐 <span data-i18n="keyTabOnline">在线 Lua 宝库</span></button>
+                </div>
+
+                <!-- Tab 1: Local Paste & .lua File Import -->
+                <div id="keyTabLocalPane">
+                    <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; margin-bottom:8px;">
+                        <p style="font-size:11.5px; color:var(--text-muted); line-height:1.5; margin:0;" data-i18n="keyModalDesc">
+                            支持粘贴「DepotID: Key」或 addappid(...) 代码，也可直接拖入或选择下载好的 .lua 文件。
+                        </p>
+                        <button class="btn-secondary btn-sm" onclick="document.getElementById('keyLuaFileInput').click()" style="white-space:nowrap;" data-i18n="keyPickLuaBtn">选择 .lua 文件</button>
+                        <input type="file" id="keyLuaFileInput" accept=".lua,.txt,.vdf" multiple style="display:none" onchange="handleKeyLuaFiles(this.files)">
+                    </div>
+                    <div id="keyDropHint" style="border:1px dashed rgba(125,211,252,0.25); border-radius:12px;">
+                        <textarea id="keyPasteInput" class="key-paste-area" spellcheck="false" placeholder="12345678: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef&#10;addappid(87654321, 1, &quot;...64位hex密钥...&quot;)"></textarea>
+                    </div>
+                    <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; margin-top:10px;">
+                        <label style="font-size:12px; color:var(--text-muted); display:flex; align-items:center; gap:6px; cursor:pointer;">
+                            <input type="checkbox" id="keyOverwriteChk"> <span data-i18n="keyOverwriteLabel">覆盖库中已有的不同 Key（默认不覆盖）</span>
+                        </label>
+                        <div style="display:flex; gap:8px;">
+                            <button class="btn-secondary btn-sm" id="keyCheckBtn" onclick="checkPastedKeys()" data-i18n="keyCheckBtn">1. 检查库内状态</button>
+                            <button class="btn-primary btn-sm" id="keyMergeBtn" onclick="mergePastedKeys()" disabled>2. 合并新 Key</button>
+                        </div>
+                    </div>
+                    <div id="keySummaryChips" class="key-summary-chips"></div>
+                    <div id="keyPreviewList" class="key-preview-list"></div>
+                </div>
+
+                <!-- Tab 2: Online Lua Library (PanTools 争渡宝库) -->
+                <div id="keyTabOnlinePane" style="display:none;">
+                    <div style="display:flex; align-items:center; gap:6px; margin-bottom:8px;">
+                        <input type="text" id="pantoolsUserInput" class="key-paste-area" style="min-height:0; padding:5px 9px; font-size:11.5px; width:138px; flex-shrink:0;" value="u_Elx65wZv" title="PanTools 用户 ID（默认争渡宝库 u_Elx65wZv）">
+                        <input type="text" id="pantoolsQueryInput" class="key-paste-area" style="min-height:0; padding:6px 10px; font-size:12px;" placeholder="输入 AppID 最准（如 3920610）或游戏中文名..." onkeydown="if(event.key==='Enter')searchPantools()">
+                        <button class="btn-primary btn-sm" id="pantoolsSearchBtn" onclick="searchPantools()" data-i18n="pantoolsSearchBtn" style="white-space:nowrap;">搜索宝库</button>
+                    </div>
+                    <div style="font-size:11px; color:var(--text-muted); line-height:1.55; margin-bottom:10px;" data-i18n="pantoolsTip">
+                        夸克限制未登录自动下载，获取链接后在浏览器/夸克客户端下载几 KB 的 .lua，再拖回「本地导入」即可自动合并。
+                    </div>
+                    <div id="pantoolsBreadcrumb" style="display:none; align-items:center; gap:8px; margin-bottom:8px;">
+                        <button class="btn-secondary btn-sm" onclick="backToPantoolsResults()" data-i18n="pantoolsBackBtn">← 返回搜索结果</button>
+                        <span style="font-size:11.5px; color:var(--text-muted);" data-i18n="pantoolsFolderHint">文件夹内容（点击 .lua 右侧按钮获取链接）</span>
+                    </div>
+                    <div id="pantoolsResultsList" class="key-preview-list" style="max-height:300px; min-height:90px;">
+                        <div class="empty-placeholder" style="padding:16px; font-size:12px;" data-i18n="pantoolsEmptyHint">输入游戏 AppID（推荐）或中文名开始搜索，也可在左侧游戏详情里一键查宝库。</div>
+                    </div>
+                    <div id="pantoolsShareResult" style="margin-top:10px;"></div>
                 </div>
             </div>
         </div>
@@ -1102,7 +1206,39 @@ const char* kRawIndexHtml = R"rawhtml(<!DOCTYPE html>
                 cloudSaveFail: "保存配置失败",
                 cancel: "取消",
                 confirm: "确定",
-                requestError: "请求异常，请检查本地后台服务与网络连接"
+                requestError: "请求异常，请检查本地后台服务与网络连接",
+                keyToolBtn: "Key 工具箱",
+                depotKeyPillTitle: "点击查询 / 合并 Depot Keys",
+                keyModalTitle: "Depot Key 查询与合并",
+                keyModalDesc: "支持粘贴「DepotID: Key」、空格分隔或 Lua 的 addappid(...) 代码，每行一条。先检查库内是否已收录，确认后再合并到本地叠加层（立即生效，不会被远端每日更新覆盖）。",
+                keyOverwriteLabel: "覆盖库中已有的不同 Key（默认不覆盖）",
+                keyCheckBtn: "1. 检查库内状态",
+                keyMergeBtn: "2. 合并新 Key",
+                keyHasKeys: "已收录 Key",
+                keyNoKeys: "未收录 Key",
+                keyMatchedShort: "库内 Key",
+                keyStatusNew: "新增",
+                keyStatusSame: "已存在(相同)",
+                keyStatusConflict: "冲突(库内不同)",
+                keyStatusInvalid: "格式无效",
+                keyExistingPrefix: "库内:",
+                keyPasteEmpty: "请先粘贴至少一条 Depot Key",
+                keyPreviewHint: "请先点击「1. 检查库内状态」预览后再合并",
+                keyMergedOk: "合并完成！已立即生效并写入本地叠加层",
+                keyMatchedOfficial: "官方 Depot 命中",
+                keyTabLocal: "本地导入 / 粘贴",
+                keyTabOnline: "在线 Lua 宝库",
+                keyPickLuaBtn: "选择 .lua 文件",
+                pantoolsSearchBtn: "搜索宝库",
+                pantoolsTip: "夸克限制未登录自动下载：点「获取链接」复制链接到浏览器/夸克下载几 KB 的 .lua，再拖回「本地导入」即可自动检查合并。链接有效期 24 小时。",
+                pantoolsBackBtn: "← 返回搜索结果",
+                pantoolsFolderHint: "文件夹内的 Lua 文件（点右侧按钮获取链接）",
+                pantoolsEmptyHint: "输入游戏 AppID（推荐）或中文名开始搜索，也可在左侧游戏详情里一键查宝库。",
+                searchInLibBtn: "搜宝库 Lua",
+                openLinkBtn: "打开链接",
+                copyLinkBtn: "复制链接",
+                getLinkBtn: "获取链接",
+                viewFolderBtn: "打开目录"
             },
             en: {
                 langToggle: "🌐 中文",
@@ -1214,7 +1350,39 @@ const char* kRawIndexHtml = R"rawhtml(<!DOCTYPE html>
                 cloudSaveFail: "Failed to save settings",
                 cancel: "Cancel",
                 confirm: "Confirm",
-                requestError: "Request failed. Check the local manager service and network."
+                requestError: "Request failed. Check the local manager service and network.",
+                keyToolBtn: "Key Toolbox",
+                depotKeyPillTitle: "Click to look up or merge Depot Keys",
+                keyModalTitle: "Depot Key Lookup & Merge",
+                keyModalDesc: "Paste 'DepotID: Key', space-separated pairs, or Lua addappid(...) lines. Check against your local DB first, then merge into the local overlay (applies immediately and survives remote refreshes).",
+                keyOverwriteLabel: "Overwrite different existing keys (off by default)",
+                keyCheckBtn: "1. Check in DB",
+                keyMergeBtn: "2. Merge New Keys",
+                keyHasKeys: "Keys in DB",
+                keyNoKeys: "No keys in DB",
+                keyMatchedShort: "keys",
+                keyStatusNew: "New",
+                keyStatusSame: "Already in DB",
+                keyStatusConflict: "Conflict (differs)",
+                keyStatusInvalid: "Invalid format",
+                keyExistingPrefix: "DB:",
+                keyPasteEmpty: "Please paste at least one Depot Key",
+                keyPreviewHint: "Click '1. Check in DB' to preview before merging",
+                keyMergedOk: "Merged! Active immediately and saved to local overlay",
+                keyMatchedOfficial: "Official depots matched",
+                keyTabLocal: "Local Import / Paste",
+                keyTabOnline: "Online Lua Library",
+                keyPickLuaBtn: "Pick .lua Files",
+                pantoolsSearchBtn: "Search Library",
+                pantoolsTip: "Quark requires login for non-image downloads. Click 'Get Link', download the small .lua via browser/Quark, then drop it into 'Local Import' to merge. Links last 24h.",
+                pantoolsBackBtn: "← Back to results",
+                pantoolsFolderHint: "Lua files inside folder",
+                pantoolsEmptyHint: "Search by AppID (recommended) or title, or click 'Search Lua Library' in game details.",
+                searchInLibBtn: "Lua Library",
+                openLinkBtn: "Open Link",
+                copyLinkBtn: "Copy Link",
+                getLinkBtn: "Get Link",
+                viewFolderBtn: "Open Folder"
             }
         };
 
@@ -1335,6 +1503,10 @@ const char* kRawIndexHtml = R"rawhtml(<!DOCTYPE html>
             });
             document.getElementById('queryInput').placeholder = t('searchPlaceholder');
             document.getElementById('scriptFilterInput').placeholder = t('filterPlaceholder');
+            document.querySelectorAll('[data-i18n-title]').forEach(el => {
+                const k = el.getAttribute('data-i18n-title');
+                if (I18N[g_currentLang][k]) el.title = I18N[g_currentLang][k];
+            });
             if (g_lastStatus) renderStatus(g_lastStatus);
             renderScripts(filteredScripts());
             if (g_lastSearchResults.length > 0) renderSearchResults(g_lastSearchResults);
@@ -1342,6 +1514,7 @@ const char* kRawIndexHtml = R"rawhtml(<!DOCTYPE html>
         function toggleLanguage() {
             g_currentLang = (g_currentLang === 'zh') ? 'en' : 'zh';
             localStorage.setItem('omni_lang', g_currentLang);
+            if (g_lastStatus) { const s = g_lastStatus; g_lastStatus = null; renderStatus(s); }
             applyLanguage();
         }
 
@@ -1361,7 +1534,6 @@ const char* kRawIndexHtml = R"rawhtml(<!DOCTYPE html>
             const row = document.getElementById('hookPills');
             const badge = document.getElementById('hookSummaryBadge');
             const badgeText = document.getElementById('hookSummaryText');
-            row.innerHTML = '';
             g_lastCoreHooks = core;
             const entries = [];
             if (core && core.hooks && Object.keys(core.hooks).length > 0) {
@@ -1378,6 +1550,10 @@ const char* kRawIndexHtml = R"rawhtml(<!DOCTYPE html>
                 return;
             }
             const activeCount = entries.filter(e => e[1]).length;
+            const sig = entries.map(e => e[0] + ':' + (e[1] ? '1' : '0')).join(',') + '|' + g_currentLang;
+            if (row.dataset.sig === sig && badge.style.display !== 'none') return;
+            row.dataset.sig = sig;
+            row.innerHTML = '';
             badge.style.display = 'inline-flex';
             badgeText.textContent = `${activeCount}/${entries.length} ${t('hooksLabel')}`;
             const healthy = activeCount === entries.length && activeCount > 0;
@@ -1393,7 +1569,13 @@ const char* kRawIndexHtml = R"rawhtml(<!DOCTYPE html>
         }
 
         function renderStatus(data) {
+            const prevSerialized = JSON.stringify(g_lastStatus);
             g_lastStatus = data;
+            // Skip redundant DOM writes on unchanged 3s status polls.
+            if (prevSerialized === JSON.stringify(data) && document.getElementById('steamStatusText').textContent) {
+                return;
+            }
+            document.getElementById('hookPills').dataset.sig = '';
             const sDot = document.getElementById('steamDot');
             const sText = document.getElementById('steamStatusText');
             sDot.className = data.steamRunning ? 'dot online' : 'dot';
@@ -1532,9 +1714,19 @@ const char* kRawIndexHtml = R"rawhtml(<!DOCTYPE html>
             else reader.readAsArrayBuffer(file);
         }
 
+        // If the search box receives "depotId: hexkey" or addappid(...) text, route
+        // straight into the Key Toolbox instead of Steam Store search.
+        function looksLikeKeyText(text) {
+            return /(?:\d{2,10}\s*[:：,=\t ]\s*[0-9a-fA-F]{64})|(?:addappid\s*\()/i.test(text);
+        }
+
         async function searchGames() {
             const q = document.getElementById('queryInput').value.trim();
             if (!q) return;
+            if (looksLikeKeyText(q)) {
+                openKeyModal(q);
+                return;
+            }
             const cc = document.getElementById('regionSelect').value;
             const btn = document.getElementById('searchBtn');
             btn.querySelector('span').textContent = t('searching');
@@ -1560,6 +1752,64 @@ const char* kRawIndexHtml = R"rawhtml(<!DOCTYPE html>
             }
         }
 
+        // Builds a candidate image list: real Steam search tiny_image (hashed path),
+        // then legacy header.jpg on alternate CDNs. Each failed URL advances one step.
+        function buildThumbCandidates(item) {
+            const list = [];
+            if (item.tinyImage) list.push(item.tinyImage);
+            list.push(`https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/${item.appId}/header.jpg`);
+            list.push(`https://cdn.cloudflare.steamstatic.com/steam/apps/${item.appId}/header.jpg`);
+            return Array.from(new Set(list));
+        }
+
+        function attachImageFallback(img, candidates, onAllFailed) {
+            let idx = 0;
+            const tryNext = () => {
+                if (idx >= candidates.length) {
+                    if (onAllFailed) onAllFailed();
+                    return;
+                }
+                img.src = candidates[idx++];
+            };
+            img.onerror = tryNext;
+            tryNext();
+        }
+
+        function keyBadgeHtml(item) {
+            const n = Number(item.keyCount || 0);
+            if (n > 0) {
+                return `<span class="key-badge has-key" data-appid="${item.appId}" title="${escapeHtml(t('keyHasKeys'))}">🔑 ${n} ${escapeHtml(t('keyMatchedShort'))}</span>`;
+            }
+            return `<span class="key-badge" data-appid="${item.appId}" title="${escapeHtml(t('keyNoKeys'))}">${escapeHtml(t('keyNoKeys'))}</span>`;
+        }
+
+        // Refresh exact key counts for visible search rows from the in-memory DB
+        // (zero store network calls; never marks unrelated rows as having keys).
+        async function refreshVisibleKeyBadges() {
+            if (!g_lastSearchResults.length) return;
+            const appIds = g_lastSearchResults.map(x => x.appId);
+            try {
+                const res = await fetch('/api/keys/app-counts', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ appIds })
+                });
+                const data = await res.json();
+                const counts = (data && data.counts) || {};
+                g_lastSearchResults.forEach(it => {
+                    if (counts[it.appId] !== undefined) it.keyCount = counts[it.appId];
+                });
+                document.querySelectorAll('#searchResults .key-badge[data-appid]').forEach(el => {
+                    const id = el.getAttribute('data-appid');
+                    if (counts[id] === undefined) return;
+                    const n = Number(counts[id]);
+                    el.classList.toggle('has-key', n > 0);
+                    el.textContent = n > 0 ? `🔑 ${n} ${t('keyMatchedShort')}` : t('keyNoKeys');
+                    el.title = n > 0 ? t('keyHasKeys') : t('keyNoKeys');
+                });
+            } catch (e) {}
+        }
+
         function renderSearchResults(data) {
             const container = document.getElementById('searchResults');
             container.innerHTML = '';
@@ -1567,17 +1817,18 @@ const char* kRawIndexHtml = R"rawhtml(<!DOCTYPE html>
                 const div = document.createElement('div');
                 div.className = 'list-row';
                 div.style.setProperty('--row-index', idx);
-                const thumbUrl = `https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/${item.appId}/header.jpg`;
                 const thumbHtml = `
                     <div class="game-art-box">${ICONS.game}
-                        <img class="game-art" loading="lazy" src="${escapeHtml(thumbUrl)}" alt="" style="position:absolute;inset:0;" onload="this.classList.add('loaded')" onerror="this.remove()">
+                        <img class="game-art" alt="" style="position:absolute;inset:0;" onload="this.classList.add('loaded')">
                     </div>`;
                 div.innerHTML = `
                     <div class="row-main" onclick="viewGameDetails(${item.appId})" style="cursor:pointer;">
                         ${thumbHtml}
                         <div class="row-text">
                             <span class="row-title" title="${escapeHtml(item.name)}">${escapeHtml(item.name)}</span>
-                            <span class="row-desc">AppID ${item.appId}</span>
+                            <span class="row-desc" style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+                                <span>AppID ${item.appId}</span> ${keyBadgeHtml(item)}
+                            </span>
                         </div>
                     </div>
                     <div class="btn-group">
@@ -1585,25 +1836,369 @@ const char* kRawIndexHtml = R"rawhtml(<!DOCTYPE html>
                         <button class="btn-primary btn-sm" onclick="unlockGame(${item.appId}, '${encodeURIComponent(item.name)}')">${t('btnUnlockShort')}</button>
                     </div>`;
                 container.appendChild(div);
+                const img = div.querySelector('img.game-art');
+                attachImageFallback(img, buildThumbCandidates(item), () => {
+                    if (img) img.remove();
+                });
             });
         }
 
-        async function viewGameDetails(appId) {
+        // ---- Depot Key Toolbox ----
+        let g_keyPreviewText = '';
+
+        function openKeyModal(prefillText, tabName = 'local') {
+            openModal('keyModal');
+            switchKeyTab(tabName);
+            if (typeof prefillText === 'string' && prefillText) {
+                if (tabName === 'online') {
+                    document.getElementById('pantoolsQueryInput').value = prefillText;
+                    searchPantools();
+                    return;
+                }
+                document.getElementById('keyPasteInput').value = prefillText;
+                document.getElementById('keyPreviewList').innerHTML = '';
+                document.getElementById('keySummaryChips').innerHTML = '';
+                document.getElementById('keyMergeBtn').disabled = true;
+                checkPastedKeys();
+            }
+        }
+        function closeKeyModal() {
+            closeModalById('keyModal');
+        }
+
+        function keyStatusLabel(status) {
+            switch (status) {
+                case 'new': return t('keyStatusNew');
+                case 'same': return t('keyStatusSame');
+                case 'conflict': return t('keyStatusConflict');
+                default: return t('keyStatusInvalid');
+            }
+        }
+
+        function renderKeyPreview(data) {
+            const summary = data.summary || { new: 0, same: 0, conflict: 0, invalid: 0 };
+            const chips = document.getElementById('keySummaryChips');
+            chips.innerHTML = [
+                summary.new ? `<span class="key-badge has-key">🆕 ${t('keyStatusNew')}: ${summary.new}</span>` : '',
+                summary.same ? `<span class="key-badge">✓ ${t('keyStatusSame')}: ${summary.same}</span>` : '',
+                summary.conflict ? `<span class="key-badge partial">⚠️ ${t('keyStatusConflict')}: ${summary.conflict}</span>` : '',
+                summary.invalid ? `<span class="key-badge">${t('keyStatusInvalid')}: ${summary.invalid}</span>` : ''
+            ].join('');
+
+            const list = document.getElementById('keyPreviewList');
+            list.innerHTML = '';
+            (data.items || []).forEach(it => {
+                const row = document.createElement('div');
+                row.className = 'key-preview-item ' + it.status;
+                const badgeCls = it.status === 'new' ? 'has-key' : (it.status === 'conflict' ? 'partial' : '');
+                const keyText = it.keyHex.length === 64 ? (it.keyHex.slice(0, 12) + '…' + it.keyHex.slice(-8)) : escapeHtml(it.keyHex || '(empty)');
+                let detail = `<div><span style="font-weight:700;">Depot ${it.depotId || '?'}</span> <span class="key-badge ${badgeCls}">${keyStatusLabel(it.status)}</span></div>`;
+                detail += `<div class="key-mono" style="color:var(--text-muted);">${escapeHtml(keyText)}</div>`;
+                if (it.existingKeyHex) {
+                    const exShort = it.existingKeyHex.slice(0, 12) + '…' + it.existingKeyHex.slice(-8);
+                    detail += `<div class="key-mono" style="color:#fbbf24; font-size:10.5px;">${escapeHtml(t('keyExistingPrefix'))} ${exShort}</div>`;
+                }
+                row.innerHTML = detail;
+                list.appendChild(row);
+            });
+
+            const overwrite = document.getElementById('keyOverwriteChk').checked;
+            const actionable = summary.new + (overwrite ? summary.conflict : 0);
+            document.getElementById('keyMergeBtn').disabled = actionable === 0;
+            document.getElementById('keyMergeBtn').textContent = `${t('keyMergeBtn')} (${actionable})`;
+        }
+
+        document.getElementById('keyOverwriteChk')?.addEventListener('change', () => {
+            if (g_keyPreviewText) checkPastedKeys();
+        });
+        document.getElementById('keyPasteInput')?.addEventListener('input', () => {
+            g_keyPreviewText = '';
+            document.getElementById('keyMergeBtn').disabled = true;
+        });
+
+        async function checkPastedKeys() {
+            const text = document.getElementById('keyPasteInput').value.trim();
+            if (!text) {
+                toast(t('keyPasteEmpty'), 'info');
+                return;
+            }
+            const btn = document.getElementById('keyCheckBtn');
+            btn.disabled = true;
+            try {
+                const res = await fetch('/api/keys/check', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ text })
+                });
+                const data = await res.json();
+                if (data.success) {
+                    g_keyPreviewText = text;
+                    renderKeyPreview(data);
+                } else {
+                    toast(data.message || t('requestError'), 'error');
+                }
+            } catch (e) {
+                toast(t('requestError'), 'error');
+            } finally {
+                btn.disabled = false;
+            }
+        }
+
+        async function mergePastedKeys() {
+            const text = document.getElementById('keyPasteInput').value.trim();
+            if (!text || text !== g_keyPreviewText) {
+                toast(t('keyPreviewHint'), 'info');
+                return;
+            }
+            const overwrite = document.getElementById('keyOverwriteChk').checked;
+            const btn = document.getElementById('keyMergeBtn');
+            btn.disabled = true;
+            try {
+                const res = await fetch('/api/keys/merge', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ text, overwrite })
+                });
+                const data = await res.json();
+                if (data.success) {
+                    toast(`✨ ${t('keyMergedOk')}\n+${data.added} · ~${data.updated} · Total ${Number(data.totalKeys).toLocaleString()}`, 'success', 6500);
+                    document.getElementById('depotKeyStatus').textContent = `${t('depotKeys')}: ${Number(data.totalKeys).toLocaleString()}`;
+                    g_keyPreviewText = '';
+                    if (data.preview) renderKeyPreview(data.preview);
+                    refreshVisibleKeyBadges();
+                } else {
+                    toast(data.message || t('requestError'), 'error');
+                    btn.disabled = false;
+                }
+            } catch (e) {
+                toast(t('requestError'), 'error');
+                btn.disabled = false;
+            }
+        }
+
+
+        // ---- PanTools Library & Local File Import ----
+        let g_lastPantoolsSearchPayload = null;
+
+        function switchKeyTab(tabName) {
+            const isLocal = tabName !== 'online';
+            document.getElementById('keyTabLocalPane').style.display = isLocal ? 'block' : 'none';
+            document.getElementById('keyTabOnlinePane').style.display = isLocal ? 'none' : 'block';
+            document.getElementById('keyTabLocalBtn').className = isLocal ? 'btn-primary btn-sm' : 'btn-secondary btn-sm';
+            document.getElementById('keyTabOnlineBtn').className = isLocal ? 'btn-secondary btn-sm' : 'btn-primary btn-sm';
+        }
+
+        function searchGameInLuaLibrary() {
+            const appIdText = document.getElementById('modalAppId').textContent.replace(/[^0-9]/g, '');
+            closeModal();
+            openKeyModal(appIdText || '', 'online');
+        }
+
+        async function handleKeyLuaFiles(fileList) {
+            if (!fileList || !fileList.length) return;
+            switchKeyTab('local');
+            const texts = [];
+            for (const f of Array.from(fileList)) {
+                const txt = await f.text();
+                texts.push(txt);
+            }
+            const ta = document.getElementById('keyPasteInput');
+            const prev = ta.value.trim();
+            ta.value = (prev ? prev + '\n' : '') + texts.join('\n');
+            document.getElementById('keyLuaFileInput').value = '';
+            await checkPastedKeys();
+        }
+
+        // Drag & drop .lua files anywhere into the Key Toolbox modal
+        (function bindKeyModalDrop() {
+            const modal = document.getElementById('keyModal');
+            if (!modal) return;
+            ['dragenter', 'dragover'].forEach(ev => modal.addEventListener(ev, e => { e.preventDefault(); e.stopPropagation(); }));
+            modal.addEventListener('drop', e => {
+                e.preventDefault();
+                e.stopPropagation();
+                if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length) {
+                    handleKeyLuaFiles(e.dataTransfer.files);
+                }
+            });
+        })();
+
+        function renderPantoolsItems(items) {
+            const box = document.getElementById('pantoolsResultsList');
+            box.innerHTML = '';
+            if (!items || items.length === 0) {
+                box.innerHTML = `<div class="empty-placeholder" style="padding:16px; font-size:12px;">${g_currentLang === 'zh' ? '没有找到匹配的 Lua 文件' : 'No matching Lua files found'}</div>`;
+                return;
+            }
+            items.forEach(it => {
+                const row = document.createElement('div');
+                row.className = 'key-preview-item';
+                row.style.flexDirection = 'row';
+                row.style.justifyContent = 'space-between';
+                row.style.alignItems = 'center';
+                row.style.gap = '10px';
+                const icon = it.isDir ? '📁' : '📄';
+                row.innerHTML = `
+                    <div style="min-width:0; flex:1;">
+                        <div style="font-weight:600; font-size:12px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;" title="${escapeHtml(it.name)}">${icon} ${escapeHtml(it.name)}</div>
+                        <div style="font-size:11px; color:var(--text-muted); margin-top:2px;">${escapeHtml(it.sizeText || '')}</div>
+                    </div>
+                    <div class="pantools-btn-group" style="display:flex; gap:6px; flex-shrink:0;"></div>`;
+                const btnGroup = row.querySelector('.pantools-btn-group');
+                if (it.isDir) {
+                    const openBtn = document.createElement('button');
+                    openBtn.className = 'btn-secondary btn-sm';
+                    openBtn.textContent = t('viewFolderBtn');
+                    openBtn.onclick = () => openPantoolsFolder(it);
+                    btnGroup.appendChild(openBtn);
+                } else {
+                    const getBtn = document.createElement('button');
+                    getBtn.className = 'btn-primary btn-sm';
+                    getBtn.textContent = t('getLinkBtn');
+                    getBtn.onclick = () => fetchPantoolsShareLink(it, getBtn);
+                    btnGroup.appendChild(getBtn);
+                }
+                box.appendChild(row);
+            });
+        }
+
+        async function searchPantools() {
+            const keyword = document.getElementById('pantoolsQueryInput').value.trim();
+            if (!keyword) return;
+            const userId = document.getElementById('pantoolsUserInput').value.trim() || 'u_Elx65wZv';
+            const btn = document.getElementById('pantoolsSearchBtn');
+            btn.disabled = true;
+            document.getElementById('pantoolsShareResult').innerHTML = '';
+            document.getElementById('pantoolsBreadcrumb').style.display = 'none';
+            document.getElementById('pantoolsResultsList').innerHTML = `<div class="empty-placeholder" style="padding:18px; font-size:12px;">⏳ ${g_currentLang === 'zh' ? '正在搜索 Lua 宝库...' : 'Searching...'}</div>`;
+            try {
+                const payload = { keyword, userId };
+                const res = await fetch('/api/lua-source/search', {
+                    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload)
+                });
+                const data = await res.json();
+                if (data.success) {
+                    g_lastPantoolsSearchPayload = payload;
+                    g_lastPantoolsItems = data.items || [];
+                    renderPantoolsItems(g_lastPantoolsItems);
+                } else {
+                    document.getElementById('pantoolsResultsList').innerHTML = `<div class="empty-placeholder" style="padding:14px;">${escapeHtml(data.message || t('requestError'))}</div>`;
+                }
+            } catch (e) {
+                document.getElementById('pantoolsResultsList').innerHTML = `<div class="empty-placeholder" style="padding:14px;">${escapeHtml(t('requestError'))}</div>`;
+            } finally {
+                btn.disabled = false;
+            }
+        }
+
+        let g_lastPantoolsItems = [];
+
+        function backToPantoolsResults() {
+            document.getElementById('pantoolsBreadcrumb').style.display = 'none';
+            renderPantoolsItems(g_lastPantoolsItems);
+        }
+
+        async function openPantoolsFolder(folder) {
+            const userId = document.getElementById('pantoolsUserInput').value.trim() || 'u_Elx65wZv';
+            document.getElementById('pantoolsBreadcrumb').style.display = 'flex';
+            document.getElementById('pantoolsResultsList').innerHTML = `<div class="empty-placeholder" style="padding:18px; font-size:12px;">⏳ ...</div>`;
+            try {
+                const res = await fetch('/api/lua-source/search', {
+                    method: 'POST', headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ folderId: folder.id, parentPath: folder.parentPath, userId })
+                });
+                const data = await res.json();
+                if (data.success) renderPantoolsItems(data.items || []);
+            } catch (e) {
+                document.getElementById('pantoolsResultsList').innerHTML = `<div class="empty-placeholder" style="padding:14px;">${escapeHtml(t('requestError'))}</div>`;
+            }
+        }
+
+        async function fetchPantoolsShareLink(item, btn, forceRefresh = false) {
+            btn.disabled = true;
+            const prevText = btn.textContent;
+            btn.textContent = forceRefresh ? '更新中...' : '...';
+            try {
+                const userId = document.getElementById('pantoolsUserInput').value.trim() || 'u_Elx65wZv';
+                const res = await fetch('/api/lua-source/share-link', {
+                    method: 'POST', headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ fileId: item.id, fileName: item.name, fatherId: item.parentPath, userId, refresh: forceRefresh })
+                });
+                const data = await res.json();
+                if (data.success) {
+                    const copyText = data.pwd ? `${data.link}\n提取码: ${data.pwd}` : data.link;
+                    const box = document.getElementById('pantoolsShareResult');
+                    box.innerHTML = '';
+                    const card = document.createElement('div');
+                    card.style.cssText = 'padding:10px 12px; border-radius:12px; background:rgba(56,189,248,0.08); border:1px solid rgba(56,189,248,0.28); font-size:12px;';
+                    const autoMsg = data.autoRefreshed ? `<div style="font-size:11px; color:#34d399; margin-bottom:4px;">✨ 检测到原分享已失效，已自动为你生成新链接</div>` : '';
+                    card.innerHTML = `
+                        ${autoMsg}
+                        <div style="font-weight:600; margin-bottom:4px;">${escapeHtml(item.name)} ${data.pwd ? `(提取码: ${escapeHtml(data.pwd)})` : ''}</div>
+                        <div class="key-mono" style="color:#7dd3fc; font-size:11.5px; margin-bottom:8px;">${escapeHtml(data.link)}</div>
+                        <div class="share-btn-row" style="display:flex; gap:8px; flex-wrap:wrap;"></div>`;
+                    const btnRow = card.querySelector('.share-btn-row');
+                    const copyBtn = document.createElement('button');
+                    copyBtn.className = 'btn-primary btn-sm';
+                    copyBtn.textContent = t('copyLinkBtn');
+                    copyBtn.onclick = async () => {
+                        try { await navigator.clipboard.writeText(copyText); toast(g_currentLang === 'zh' ? '已复制链接和提取码！下载 .lua 后拖回本地导入' : 'Link & password copied!', 'success'); } catch (e) {}
+                    };
+                    const openBtn = document.createElement('a');
+                    openBtn.className = 'btn-secondary btn-sm';
+                    openBtn.href = data.link;
+                    openBtn.target = '_blank';
+                    openBtn.rel = 'noopener';
+                    openBtn.textContent = t('openLinkBtn');
+
+                    const refreshBtn = document.createElement('button');
+                    refreshBtn.className = 'btn-secondary btn-sm';
+                    refreshBtn.style.borderColor = 'rgba(251,146,60,0.5)';
+                    refreshBtn.style.color = '#fb923c';
+                    refreshBtn.textContent = g_currentLang === 'zh' ? '更新链接' : 'Refresh Link';
+                    refreshBtn.title = g_currentLang === 'zh' ? '当网盘链接失效时，点此强制重新生成新链接' : 'Force generate a fresh share link';
+                    refreshBtn.onclick = () => fetchPantoolsShareLink(item, refreshBtn, true);
+
+                    btnRow.appendChild(copyBtn);
+                    btnRow.appendChild(openBtn);
+                    btnRow.appendChild(refreshBtn);
+                    box.appendChild(card);
+                } else {
+                    toast(data.message || t('requestError'), 'error');
+                }
+            } catch (e) {
+                toast(t('requestError'), 'error');
+            } finally {
+                btn.disabled = false;
+                btn.textContent = forceRefresh ? (g_currentLang === 'zh' ? '更新链接' : 'Refresh Link') : t('getLinkBtn');
+            }
+        }
+
+        async function viewGameDetails(appId, presetInfo = null) {
             const modal = document.getElementById('gameModal');
-            document.getElementById('modalTitle').textContent = t('detailsLoading');
+            document.getElementById('modalTitle').textContent = (presetInfo && presetInfo.name) ? presetInfo.name : t('detailsLoading');
             document.getElementById('modalAppId').textContent = `AppID: ${appId}`;
             document.getElementById('btnSteamDb').href = `https://steamdb.info/app/${appId}/`;
             document.getElementById('btnSteamStore').href = `https://store.steampowered.com/app/${appId}/`;
             document.getElementById('modalDesc').textContent = '';
+            document.getElementById('modalDlcCount').textContent = '...';
             document.getElementById('modalDlcList').innerHTML = '<div class="skeleton-row" style="width:100%;height:32px;"></div>';
+            const modalBtnSpan = document.querySelector('#modalUnlockBtn span[data-i18n="btnUnlock"]');
+            if (modalBtnSpan) {
+                modalBtnSpan.textContent = presetInfo ? (g_currentLang === 'zh' ? '重新生成解锁脚本' : 'Regenerate Script') : t('btnUnlock');
+            }
 
             const cover = document.getElementById('modalCover');
             cover.style.display = 'block';
-            cover.src = `https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/${appId}/header.jpg`;
-            cover.onerror = () => {
-                cover.src = `https://cdn.cloudflare.steamstatic.com/steam/apps/${appId}/header.jpg`;
-                cover.onerror = () => { cover.style.display = 'none'; };
-            };
+            const keyBadge = document.getElementById('modalKeyBadge');
+            keyBadge.style.display = 'none';
+            const nearbyItem = g_lastSearchResults.find(x => Number(x.appId) === Number(appId));
+            const initialCoverCandidates = [];
+            if (presetInfo && presetInfo.headerImage) initialCoverCandidates.push(presetInfo.headerImage);
+            if (nearbyItem && nearbyItem.tinyImage) initialCoverCandidates.push(nearbyItem.tinyImage);
+            initialCoverCandidates.push(`https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/${appId}/header.jpg`);
+            initialCoverCandidates.push(`https://cdn.cloudflare.steamstatic.com/steam/apps/${appId}/header.jpg`);
+            attachImageFallback(cover, Array.from(new Set(initialCoverCandidates)), () => { cover.style.display = 'none'; });
             openModal('gameModal');
             document.getElementById('modalUnlockBtn').onclick = () => {
                 closeModal();
@@ -1617,11 +2212,27 @@ const char* kRawIndexHtml = R"rawhtml(<!DOCTYPE html>
                 document.getElementById('modalTitle').textContent = data.name || `App ${appId}`;
                 document.getElementById('modalDesc').textContent = data.description ||
                     (data.retired ? t('detailsRetired') : t('detailsNoDesc'));
+                const ks = data.depotKeySummary || {};
+                if (ks.officialDepots > 0) {
+                    const m = Number(ks.matchedKeys || 0), total = Number(ks.officialDepots || 0);
+                    keyBadge.style.display = 'inline-flex';
+                    keyBadge.className = 'key-badge ' + (m === total ? 'has-key' : (m > 0 ? 'partial' : ''));
+                    keyBadge.textContent = m > 0 ? `🔑 ${t('keyMatchedOfficial')}: ${m}/${total}` : t('keyNoKeys');
+                }
                 document.getElementById('modalDlcCount').textContent = (data.dlcList ? data.dlcList.length : 0);
 
                 if (data.headerImage) {
-                    cover.src = data.headerImage;
+                    const detailCandidates = [data.headerImage];
+                    if (presetInfo && presetInfo.headerImage) detailCandidates.push(presetInfo.headerImage);
+                    if (nearbyItem && nearbyItem.tinyImage) detailCandidates.push(nearbyItem.tinyImage);
+                    detailCandidates.push(`https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/${appId}/header.jpg`);
                     cover.style.display = 'block';
+                    attachImageFallback(cover, Array.from(new Set(detailCandidates)), () => { cover.style.display = 'none'; });
+                }
+                const modalBtnSpan2 = document.querySelector('#modalUnlockBtn span[data-i18n="btnUnlock"]');
+                if (modalBtnSpan2) {
+                    const installed = g_allScripts.some(s => Number(s.primaryAppId) === Number(appId));
+                    modalBtnSpan2.textContent = installed ? (g_currentLang === 'zh' ? '重新生成解锁脚本' : 'Regenerate Script') : t('btnUnlock');
                 }
 
                 const dlcContainer = document.getElementById('modalDlcList');
@@ -1704,20 +2315,16 @@ const char* kRawIndexHtml = R"rawhtml(<!DOCTYPE html>
                 const displayName = s.title && s.title.trim() ? s.title.trim() : (s.primaryAppId ? `App ${s.primaryAppId}` : s.fileName);
                 const subText = s.primaryAppId ? `AppID ${s.primaryAppId}` : escapeHtml(s.fileName);
                 const statusText = s.enabled ? t('statusActive') : t('statusDisabled');
-                const artHtml = s.primaryAppId ? `
-                    <div class="game-art-box small">${ICONS.game}
-                        <img class="game-art" loading="lazy" src="https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/${s.primaryAppId}/header.jpg" alt="" style="position:absolute;inset:0;" onload="this.classList.add('loaded')" onerror="this.remove()">
-                    </div>` : `<div class="game-art-box small">${ICONS.game}</div>`;
                 const launchBtn = s.primaryAppId ? `
-                    <button class="btn-primary btn-sm" style="width:32px;padding:6px;" title="${t('btnLaunch')}" aria-label="${t('btnLaunch')}" onclick="window.location.href='steam://run/${s.primaryAppId}'">${ICONS.play}</button>
+                    <button class="btn-primary btn-sm" style="width:32px;padding:6px;" title="${t('btnLaunch')}" aria-label="${t('btnLaunch')}" data-stop-click="1" onclick="window.location.href='steam://run/${s.primaryAppId}'">${ICONS.play}</button>
                 ` : '';
                 const cloudBtns = s.primaryAppId ? `
-                    <button class="btn-secondary btn-sm" style="width:31px;padding:6px;" title="${t('btnBackup')}" aria-label="${t('btnBackup')}" onclick="backupSaves(${s.primaryAppId}, '${encodeURIComponent(displayName)}')">${ICONS.backup}</button>
-                    <button class="btn-secondary btn-sm" style="width:31px;padding:6px;" title="${t('btnRestore')}" aria-label="${t('btnRestore')}" onclick="restoreSaves(${s.primaryAppId}, '${encodeURIComponent(displayName)}')">${ICONS.restore}</button>
+                    <button class="btn-secondary btn-sm" style="width:31px;padding:6px;" title="${t('btnBackup')}" aria-label="${t('btnBackup')}" data-stop-click="1" onclick="backupSaves(${s.primaryAppId}, '${encodeURIComponent(displayName)}')">${ICONS.backup}</button>
+                    <button class="btn-secondary btn-sm" style="width:31px;padding:6px;" title="${t('btnRestore')}" aria-label="${t('btnRestore')}" data-stop-click="1" onclick="restoreSaves(${s.primaryAppId}, '${encodeURIComponent(displayName)}')">${ICONS.restore}</button>
                 ` : '';
                 div.innerHTML = `
-                    <div class="row-main">
-                        ${artHtml}
+                    <div class="row-main" ${s.primaryAppId ? 'style="cursor:pointer;"' : ''} title="${s.primaryAppId ? escapeHtml(displayName) : ''}">
+                        <div class="game-art-box small">${ICONS.game}</div>
                         <div class="row-text">
                             <span class="row-title" title="${escapeHtml(s.fullPath)}">${escapeHtml(displayName)}</span>
                             <span class="row-desc">${subText}<span class="status-badge ${s.enabled ? '' : 'off'}">${statusText}</span></span>
@@ -1726,9 +2333,30 @@ const char* kRawIndexHtml = R"rawhtml(<!DOCTYPE html>
                     <div class="btn-group">
                         ${launchBtn}
                         ${cloudBtns}
-                        <button class="btn-secondary btn-sm" onclick="toggleScript('${encodeURIComponent(s.fullPath)}', ${!s.enabled})">${s.enabled ? t('btnDisable') : t('btnEnable')}</button>
-                        <button class="btn-danger btn-sm" style="width:31px;padding:6px;" title="${t('btnDelete')}" aria-label="${t('btnDelete')}" onclick="deleteScript('${encodeURIComponent(s.fullPath)}')">${ICONS.trash}</button>
+                        <button class="btn-secondary btn-sm" data-stop-click="1" onclick="toggleScript('${encodeURIComponent(s.fullPath)}', ${!s.enabled})">${s.enabled ? t('btnDisable') : t('btnEnable')}</button>
+                        <button class="btn-danger btn-sm" style="width:31px;padding:6px;" title="${t('btnDelete')}" aria-label="${t('btnDelete')}" data-stop-click="1" onclick="deleteScript('${encodeURIComponent(s.fullPath)}')">${ICONS.trash}</button>
                     </div>`;
+
+                // Cover candidates: backend-resolved hashed headerImage -> legacy header.jpg -> cloudflare mirror
+                if (s.primaryAppId) {
+                    const artBox = div.querySelector('.game-art-box');
+                    const img = document.createElement('img');
+                    img.className = 'game-art';
+                    img.loading = 'lazy';
+                    img.alt = '';
+                    img.style.cssText = 'position:absolute;inset:0;';
+                    img.onload = () => img.classList.add('loaded');
+                    artBox.appendChild(img);
+                    const candidates = [];
+                    if (s.headerImage) candidates.push(s.headerImage);
+                    candidates.push(`https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/${s.primaryAppId}/header.jpg`);
+                    candidates.push(`https://cdn.cloudflare.steamstatic.com/steam/apps/${s.primaryAppId}/header.jpg`);
+                    attachImageFallback(img, candidates, () => { img.remove(); });
+
+                    div.querySelector('.row-main').addEventListener('click', () => {
+                        viewGameDetails(s.primaryAppId, { name: displayName, headerImage: s.headerImage || '' });
+                    });
+                }
                 container.appendChild(div);
             });
         }

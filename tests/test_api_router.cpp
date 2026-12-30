@@ -399,6 +399,31 @@ void TestAutostartRoute(const fs::path& tempRoot) {
     std::cout << "[PASS] TestAutostartRoute\n";
 }
 
+void TestKeyEndpoints() {
+    // Missing text -> 400 on both endpoints (no network / no store needed).
+    OMNI_CHECK(StatusCode(ApiRouter::HandleRequest(Req("POST", "/api/keys/check", "{}"))) == 400);
+    OMNI_CHECK(StatusCode(ApiRouter::HandleRequest(Req("POST", "/api/keys/merge", "{}"))) == 400);
+
+    // Valid check request runs offline against in-memory records (escaping newlines in JSON).
+    const std::string body =
+        "{\"text\":\"999999001: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\\n\"}";
+    const auto res = ApiRouter::HandleRequest(Req("POST", "/api/keys/check", body));
+    OMNI_CHECK(StatusCode(res) == 200);
+    OMNI_CHECK(ResponseBody(res).find("\"count\":1") != std::string::npos);
+    OMNI_CHECK(ResponseBody(res).find("999999001") != std::string::npos);
+    OMNI_CHECK(ResponseBody(res).find("\"status\":\"new\"") != std::string::npos);
+
+    // Route boundary guard.
+    OMNI_CHECK(StatusCode(ApiRouter::HandleRequest(Req("POST", "/api/keys/checkx", body))) == 404);
+
+    // Local app-counts batch lookup is offline and returns exact counts per id.
+    const auto countsRes = ApiRouter::HandleRequest(Req("POST", "/api/keys/app-counts", "{\"appIds\":[3527290,1]}"));
+    OMNI_CHECK(StatusCode(countsRes) == 200);
+    OMNI_CHECK(ResponseBody(countsRes).find("\"counts\":{") != std::string::npos);
+    OMNI_CHECK(ResponseBody(countsRes).find("\"3527290\":") != std::string::npos);
+    std::cout << "[PASS] TestKeyEndpoints\n";
+}
+
 void TestUnknownRoutes() {
     OMNI_CHECK(StatusCode(ApiRouter::HandleRequest(Req("GET", "/api/nope"))) == 404);
     OMNI_CHECK(StatusCode(ApiRouter::HandleRequest(Req("POST", "/api/nope", "{}"))) == 404);
@@ -441,6 +466,7 @@ int main() {
         TestCloudConfig(configDir);
         TestCloudTestValidation();
         TestAutostartRoute(tempRoot.path());
+        TestKeyEndpoints();
         TestUnknownRoutes();
     } catch (const std::exception& e) {
         // A throwing helper (incl. fs path conversion) is a test failure,
