@@ -128,13 +128,15 @@ DenuvoImportResult DenuvoImporter::ImportFromPayload(const std::string& payload,
         std::string appTicketHex;
         std::string eTicketHex;
 
-        std::regex idRegex("appid\\s*:\\s*(\\d+)");
+        std::regex idRegex("appid\\s*:\\s*(\\d{1,10})(?!\\d)");
         std::regex appTicketRegex("appticket[^:]*:\\s*([0-9a-fA-F]+)");
         std::regex eTicketRegex("eticket[^:]*:\\s*([0-9a-fA-F]+)");
 
         std::smatch m;
         if (std::regex_search(payload, m, idRegex)) {
-            appId = static_cast<uint32_t>(std::stoul(m[1].str()));
+            const unsigned long long v = std::stoull(m[1].str());
+            if (v > 0 && v <= 0xFFFFFFFFULL)
+                appId = static_cast<uint32_t>(v);
         }
         if (std::regex_search(payload, m, appTicketRegex)) {
             appTicketHex = m[1].str();
@@ -156,7 +158,9 @@ DenuvoImportResult DenuvoImporter::ImportFromPayload(const std::string& payload,
     std::regex fileIdRegex("(\\d{3,10})");
     std::smatch fileMatch;
     if (std::regex_search(filename, fileMatch, fileIdRegex)) {
-        detectedAppId = static_cast<uint32_t>(std::stoul(fileMatch[1].str()));
+        const unsigned long long v = std::stoull(fileMatch[1].str());
+        if (v > 0 && v <= 0xFFFFFFFFULL)
+            detectedAppId = static_cast<uint32_t>(v);
     } else {
         detectedAppId = ExtractAppIdFromBinaryTicket(rawBytes, rawSize);
     }

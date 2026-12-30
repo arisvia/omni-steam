@@ -442,10 +442,12 @@ std::vector<ScriptFileInfo> ScriptManager::ListScripts(const std::string& target
                         info.fileSize = entry.file_size();
                         info.enabled = isLua;
 
-                        std::regex idRegex("^(\\d+)");
+                        std::regex idRegex("^(\\d{1,10})(?!\\d)");
                         std::smatch match;
                         if (std::regex_search(filename, match, idRegex)) {
-                            info.primaryAppId = static_cast<uint32_t>(std::stoul(match[1].str()));
+                            const unsigned long long v = std::stoull(match[1].str());
+                            if (v > 0 && v <= 0xFFFFFFFFULL)
+                                info.primaryAppId = static_cast<uint32_t>(v);
                         }
 
                         std::ifstream in(info.fullPath);

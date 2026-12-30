@@ -1017,15 +1017,19 @@ std::string ApiRouter::HandleRequest(const std::string& request) {
         const std::string referer = "https://list.pantools.cn/" + userId;
 
         auto acquireSession = [&](bool forceNew) -> std::string {
-            std::lock_guard<std::mutex> lock(sessionMutex);
-            auto it = sessions.find(userId);
             const auto nowT = std::chrono::steady_clock::now();
-            if (!forceNew && it != sessions.end() && (nowT - it->second.fetchedAt) < std::chrono::hours(10)) {
-                return it->second.cookie;
+            {
+                std::lock_guard<std::mutex> lock(sessionMutex);
+                auto it = sessions.find(userId);
+                if (!forceNew && it != sessions.end() && (nowT - it->second.fetchedAt) < std::chrono::hours(10)) {
+                    return it->second.cookie;
+                }
             }
+            // Perform network I/O WITHOUT holding sessionMutex (avoids parking all
+            // concurrent share-link threads behind one HTTP timeout).
             auto r = OmniPlatform::Http::Get("https://list.pantools.cn/api/users.php?action=get&user_id=" +
                                                  OmniPlatform::Encoding::UrlEncode(userId),
-                                             10000, browserUa.c_str());
+                                             8000, browserUa.c_str());
             std::map<std::string, std::string> kv;
             for (const auto& sc : r.setCookies) {
                 const auto semi = sc.find(';');
@@ -1042,7 +1046,12 @@ std::string ApiRouter::HandleRequest(const std::string& request) {
                     cookieStr += "; ";
                 cookieStr += "pt_vt=" + kv["pt_vt"];
             }
-            sessions[userId] = GuestSession{cookieStr, nowT};
+            if (cookieStr.empty())
+                return "";
+            {
+                std::lock_guard<std::mutex> lock(sessionMutex);
+                sessions[userId] = GuestSession{cookieStr, nowT};
+            }
             return cookieStr;
         };
 
@@ -1085,7 +1094,8 @@ std::string ApiRouter::HandleRequest(const std::string& request) {
                 linkText.substr(idStart, (idEnd == std::string::npos ? linkText.size() : idEnd) - idStart);
             if (pwdId.empty())
                 return true;
-            const std::string tokenBody = "{\"pwd_id\":\"" + pwdId + "\",\"passcode\":\"" + pwdText + "\"}";
+            const std::string tokenBody = "{\"pwd_id\":\"" + OmniPlatform::Encoding::EscapeJson(pwdId) +
+                                           "\",\"passcode\":\"" + OmniPlatform::Encoding::EscapeJson(pwdText) + "\"}";
             auto tr =
                 OmniPlatform::Http::Post("https://drive-pc.quark.cn/1/clouddrive/share/sharepage/token?pr=PC&fr=pc",
                                          tokenBody, "application/json", 8000, browserUa.c_str());
@@ -1110,6 +1120,9 @@ std::string ApiRouter::HandleRequest(const std::string& request) {
         if (forceRefresh && link.empty()) {
             resp = doShare(acquireSession(true), true);
             extractLinkAndPwd(resp.body, link, pwd);
+        }
+        if (!link.empty() && link.rfind("https://", 0) != 0 && link.rfind("http://", 0) != 0) {
+            link.clear(); // reject javascript:/data: or non-http links from external share API
         }
         if (link.empty()) {
             std::string apiMsg = OmniPlatform::JsonField::GetString(resp.body, "message");

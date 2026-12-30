@@ -41,7 +41,7 @@ thread_local HSteamPipe t_lastSyntheticPipe = 0; // 0 = last callback on this th
 
 HOOK_FUNC(Steam_BGetCallback, bool, HSteamPipe hSteamPipe, CallbackMsg_t* pCallbackMsg) {
     if (pCallbackMsg) {
-        SyntheticEntry entry;
+        SyntheticEntry entry{};
         bool haveSynthetic = false;
         {
             std::lock_guard<std::mutex> lock(g_queueMutex);
@@ -50,7 +50,7 @@ HOOK_FUNC(Steam_BGetCallback, bool, HSteamPipe hSteamPipe, CallbackMsg_t* pCallb
                 // may consume UI-targeted synthetic callbacks.
                 if (hSteamPipe == 0 || (g_primaryPipe != 0 && hSteamPipe != g_primaryPipe)) {
                     // Not the target pipe: fall through to native callback handling.
-                } else if (entry.hUser == 0 && g_primaryUser == 0 && g_primaryPipe == 0) {
+                } else if (g_syntheticQueue.front().hUser == 0 && g_primaryUser == 0 && g_primaryPipe == 0) {
                     // Keep waiting until we know the real UI pipe & user handle.
                 } else {
                     entry = std::move(g_syntheticQueue.front());

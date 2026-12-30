@@ -28,6 +28,7 @@ namespace fs = std::filesystem;
 namespace Manager {
 
 namespace {
+std::atomic<bool> g_stopRefresh{false}; // cooperative cancel for mirror loop between requests
 constexpr uint32_t kOmkyMagic = 0x594B4D4F; // "OMKY" in little-endian ('O' | 'M'<<8 | 'K'<<16 | 'Y'<<24)
 constexpr uint32_t kCurrentVersion = 1;
 #pragma pack(push, 1)
@@ -325,6 +326,8 @@ bool FetchAndApplyRemoteKeys(size_t minCount, const std::string& targetCacheFile
         OmniEndpoints::GitHub::kDepotKeysJsDelivr, OmniEndpoints::GitHub::kDepotKeysBin};
 
     for (const auto& url : remoteUrls) {
+        if (g_stopRefresh.load(std::memory_order_relaxed))
+            return false;
         auto resp = OmniPlatform::Http::Get(url, 10000);
         if (resp.statusCode != 200 || resp.body.empty())
             continue;
@@ -344,6 +347,8 @@ bool FetchAndApplyRemoteKeys(size_t minCount, const std::string& targetCacheFile
                           header->count);
             return true;
         }
+        if (g_stopRefresh.load(std::memory_order_relaxed))
+            return false;
         {
             std::unique_lock<std::mutex> lock(g_storeMutex, std::defer_lock);
             if (!storeLockHeld)
@@ -388,7 +393,7 @@ std::unique_ptr<BackgroundRefresh> g_background;
 // Shutdown() wait budget covers two worst-case mirror attempts (10s each) plus
 // the 5s checksum sidecar request and record swap. Never detach a worker that
 // still mutates g_records during static destruction (crashed 176k DB teardown).
-constexpr auto kShutdownWaitBudget = std::chrono::seconds(25);
+constexpr auto kShutdownWaitBudget = std::chrono::seconds(12);
 
 // Called by Initialize with g_storeMutex held: must not join or wait - the
 // previous refresh takes that lock around its record swap (deadlock). Only the
@@ -410,6 +415,7 @@ void TriggerAsyncBackgroundUpdate(size_t localCount, const std::string& targetCa
     }
     auto refresh = std::make_unique<BackgroundRefresh>();
     refresh->done = std::make_shared<std::atomic<bool>>(false);
+    g_stopRefresh.store(false, std::memory_order_relaxed);
     auto done = refresh->done;
     refresh->worker = std::thread([localCount, targetCacheFile, done]() {
         FetchAndApplyRemoteKeys(localCount, targetCacheFile, /*storeLockHeld=*/false);
@@ -422,6 +428,7 @@ void TriggerAsyncBackgroundUpdate(size_t localCount, const std::string& targetCa
 void DepotKeyStore::Shutdown() {
     // Never called with g_storeMutex held: the worker takes it around the
     // record swap (deadlock).
+    g_stopRefresh.store(true, std::memory_order_relaxed);
     std::lock_guard<std::mutex> guard(g_backgroundMutex);
     if (!g_background || !g_background->worker.joinable()) {
         return;
@@ -609,8 +616,14 @@ std::vector<DepotKeyStore::ParsedKeyEntry> DepotKeyStore::ParseKeyEntries(const 
             std::smatch nextKeyMatch;
             if (std::regex_match(line, idOnlyMatch, bareIdRegex) &&
                 std::regex_match(lines[i + 1], nextKeyMatch, bareKeyRegex)) {
-                uint32_t id = static_cast<uint32_t>(std::stoul(idOnlyMatch[1].str()));
-                addParsed(id, nextKeyMatch[1].str(), line + " -> " + lines[i + 1].substr(0, 30));
+                try {
+                    const unsigned long long v = std::stoull(idOnlyMatch[1].str());
+                    if (v > 0 && v <= 0xFFFFFFFFULL) {
+                        addParsed(static_cast<uint32_t>(v), nextKeyMatch[1].str(),
+                                  line + " -> " + lines[i + 1].substr(0, 30));
+                    }
+                } catch (...) {
+                }
                 ++i;
             }
         }

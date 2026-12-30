@@ -350,6 +350,8 @@ void SteamApi::FillMissingDlcNames(std::vector<DlcInfo>& dlcList) {
     for (size_t i = 0; i < missing.size(); ++i) {
         if (nameCache.size() > 10000)
             nameCache.clear();
+        if (fetched[i].empty())
+            continue; // transient failure: allow retry next open instead of caching "" forever
         nameCache[missing[i]] = fetched[i];
         if (!fetched[i].empty()) {
             for (auto& dlc : dlcList) {

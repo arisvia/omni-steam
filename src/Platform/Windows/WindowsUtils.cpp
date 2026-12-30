@@ -294,7 +294,10 @@ Http::Response Http::Get(const std::string& url, int timeoutMs, const char* user
         if (!OpenWinHttpRequest(currentUrl, L"GET", timeoutMs, userAgent, urlComp, hostName, handles, res))
             return res;
 
-        DWORD redirectPolicy = WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP;
+        // NEVER auto-follow inside WinHttpReceiveResponse: auto-follow re-sends our
+        // additionalHeaders (Cookie/Auth) to the redirect target before our manual
+        // cross-host stripping below can run.
+        DWORD redirectPolicy = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
         WinHttpSetOption(handles.request, WINHTTP_OPTION_REDIRECT_POLICY, &redirectPolicy, sizeof(redirectPolicy));
 
         BOOL bResults = WinHttpSendRequest(
@@ -341,6 +344,15 @@ Http::Response Http::Get(const std::string& url, int timeoutMs, const char* user
                             std::string scheme = (urlComp.nScheme == INTERNET_SCHEME_HTTPS) ? "https://" : "http://";
                             std::string host = Encoding::WideToUtf8(hostName);
                             nextUrl = scheme + host + nextUrl;
+                        } else if (nextUrl.rfind("http://", 0) != 0 && nextUrl.rfind("https://", 0) != 0) {
+                            // Relative path reference (RFC 3986): resolve against current directory.
+                            std::wstring pathStr(urlComp.lpszUrlPath, urlComp.dwUrlPathLength);
+                            const size_t lastSlash = pathStr.find_last_of(L'/');
+                            std::string dir = lastSlash == std::wstring::npos
+                                                  ? "/"
+                                                  : Encoding::WideToUtf8(pathStr.substr(0, lastSlash + 1));
+                            std::string scheme = (urlComp.nScheme == INTERNET_SCHEME_HTTPS) ? "https://" : "http://";
+                            nextUrl = scheme + Encoding::WideToUtf8(hostName) + dir + nextUrl;
                         }
 
                         std::wstring wNextUrl = Encoding::Utf8ToWide(nextUrl);
@@ -362,6 +374,13 @@ Http::Response Http::Get(const std::string& url, int timeoutMs, const char* user
                             res.body.clear();
                             res.error = "Refused HTTPS-to-HTTP redirect downgrade";
                             return res;
+                        }
+
+                        // Never forward caller-supplied Cookie/Authorization headers to a different host.
+                        std::wstring nextHostLower(nextComp.lpszHostName, nextComp.dwHostNameLength);
+                        std::transform(nextHostLower.begin(), nextHostLower.end(), nextHostLower.begin(), ::towlower);
+                        if (_wcsicmp(hostName.c_str(), nextHostLower.c_str()) != 0) {
+                            additionalHeaders.clear();
                         }
 
                         currentUrl = nextUrl;

@@ -35,6 +35,7 @@ void ConfigureCommon(CURL* curl, const std::string& url, int timeoutMs, const ch
     curl_easy_setopt(curl, CURLOPT_USERAGENT, userAgent ? userAgent : OmniEndpoints::Http::UserAgentForUrl(url));
     curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
     curl_easy_setopt(curl, CURLOPT_MAXREDIRS, 5L);
+    curl_easy_setopt(curl, CURLOPT_UNRESTRICTED_AUTH, 0L); // strip auth on cross-host redirects
     curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
     if (timeoutMs > 0) {
         // curl reads these options as `long` through varargs; passing a bare `int` leaves the

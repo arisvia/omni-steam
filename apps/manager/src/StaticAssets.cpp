@@ -15,9 +15,7 @@ const char* kRawIndexHtml = R"rawhtml(<!DOCTYPE html>
     <meta name="theme-color" content="#070b14">
     <title>OmniSteam</title>
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+    <!-- Local system font stack only: external Google Fonts blocks first paint in CN networks -->
     <style>
         :root {
             --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
@@ -430,18 +428,17 @@ const char* kRawIndexHtml = R"rawhtml(<!DOCTYPE html>
             position: absolute;
             top: 0; left: -120%; width: 60%; height: 100%;
             background: linear-gradient(100deg, transparent, rgba(255, 255, 255, 0.38), transparent);
-            transform: skewX(-20deg);
-            transition: left 0.65s ease;
+            transform: translateX(0) skewX(-20deg);
+            transition: transform 0.65s ease;
             pointer-events: none;
+            will-change: transform;
         }
-        .btn-primary:hover::after { left: 150%; }
+        .btn-primary:hover::after { transform: translateX(450%) skewX(-20deg); }
 
         .btn-secondary {
             background: rgba(255, 255, 255, 0.045);
             border-color: var(--border);
             color: var(--text-main);
-            backdrop-filter: blur(12px);
-            -webkit-backdrop-filter: blur(12px);
         }
         .btn-secondary:hover:not(:disabled) {
             background: rgba(255, 255, 255, 0.09);
@@ -626,7 +623,7 @@ const char* kRawIndexHtml = R"rawhtml(<!DOCTYPE html>
         .modal-hero { width: 100%; height: 100%; object-fit: cover; object-position: center 30%; }
         .modal-close-btn {
             position: absolute; top: 14px; right: 14px; z-index: 50;
-            background: rgba(10, 16, 28, 0.65); backdrop-filter: blur(12px);
+            background: rgba(16, 24, 40, 0.95);
             color: #fff; border-radius: 50%; width: 34px; height: 34px; padding: 0;
             display: flex; align-items: center; justify-content: center;
             cursor: pointer; border: 1px solid rgba(255, 255, 255, 0.18); font-size: 14px;
@@ -653,7 +650,7 @@ const char* kRawIndexHtml = R"rawhtml(<!DOCTYPE html>
         .toast {
             pointer-events: auto;
             background: linear-gradient(145deg, rgba(25, 36, 58, 0.88), rgba(13, 21, 37, 0.92));
-            backdrop-filter: blur(22px); -webkit-backdrop-filter: blur(22px);
+            /* no backdrop-filter: avoids re-blurring during toast motion */
             border: 1px solid var(--border-strong); border-left: 3px solid var(--primary);
             border-radius: 14px; padding: 12px 15px; font-size: 12.5px; color: var(--text-main);
             line-height: 1.5; white-space: pre-line;
@@ -1083,12 +1080,23 @@ const char* kRawIndexHtml = R"rawhtml(<!DOCTYPE html>
                     if (!headers.has('X-Omni-Token')) headers.set('X-Omni-Token', token);
                     init.headers = headers;
                 }
-                return originalFetch(input, init).then(res => {
+                return originalFetch(input, init).then(async res => {
                     if (res.status === 401 && !localStorage.getItem('omniTokenAsked')) {
                         localStorage.setItem('omniTokenAsked', '1');
-                        const t = prompt('本服务器已启用访问令牌，请输入 [webui] token:');
-                        localStorage.removeItem('omniTokenAsked');
-                        if (t) { localStorage.setItem('omniToken', t); return window.fetch(input, init); }
+                        let retryRes = res;
+                        try {
+                            const t = prompt('本服务器已启用访问令牌，请输入 [webui] token:');
+                            if (t) {
+                                localStorage.setItem('omniToken', t);
+                                const retryHeaders = new Headers(init.headers || (input instanceof Request ? input.headers : undefined));
+                                retryHeaders.set('X-Omni-Token', t); // MUST overwrite stale token, not skip when present
+                                const nextInit = Object.assign({}, init, { headers: retryHeaders });
+                                retryRes = await originalFetch(input, nextInit);
+                            }
+                        } finally {
+                            localStorage.removeItem('omniTokenAsked');
+                        }
+                        return retryRes;
                     }
                     return res;
                 });
@@ -1736,7 +1744,7 @@ const char* kRawIndexHtml = R"rawhtml(<!DOCTYPE html>
             container.innerHTML = `<div class="empty-placeholder"><div class="empty-orb">${ICONS.search}</div><span>${t('searchConnecting')}</span></div>`;
 
             try {
-                const res = await fetch(`/api/search?q=${encodeURIComponent(q)}&cc=${encodeURIComponent(cc)}`);
+                const res = await fetch(`/api/search?q=${encodeURIComponent(q).replace(/'/g, '%27')}&cc=${encodeURIComponent(cc).replace(/'/g, '%27')}`);
                 const data = await res.json();
                 g_lastSearchResults = Array.isArray(data) ? data : [];
                 if (g_lastSearchResults.length === 0) {
@@ -1762,16 +1770,30 @@ const char* kRawIndexHtml = R"rawhtml(<!DOCTYPE html>
             return Array.from(new Set(list));
         }
 
+        const g_failedThumbUrls = new Set();
         function attachImageFallback(img, candidates, onAllFailed) {
+            // Skip URLs that already failed (e.g. 404) in this session to avoid
+            // re-firing dozens of failing CDN requests on every list rebuild.
+            const pending = candidates.filter(u => u && !g_failedThumbUrls.has(u));
+            if (!pending.length) {
+                if (onAllFailed) onAllFailed();
+                return;
+            }
             let idx = 0;
+            let currentUrl = '';
             const tryNext = () => {
-                if (idx >= candidates.length) {
+                if (idx >= pending.length) {
                     if (onAllFailed) onAllFailed();
                     return;
                 }
-                img.src = candidates[idx++];
+                currentUrl = pending[idx++];
+                img.src = currentUrl;
             };
-            img.onerror = tryNext;
+            img.onerror = () => {
+                if (currentUrl) g_failedThumbUrls.add(currentUrl);
+                if (g_failedThumbUrls.size > 4000) g_failedThumbUrls.clear();
+                tryNext();
+            };
             tryNext();
         }
 
@@ -1833,7 +1855,7 @@ const char* kRawIndexHtml = R"rawhtml(<!DOCTYPE html>
                     </div>
                     <div class="btn-group">
                         <button class="btn-secondary btn-sm" onclick="viewGameDetails(${item.appId})">${t('btnDetails')}</button>
-                        <button class="btn-primary btn-sm" onclick="unlockGame(${item.appId}, '${encodeURIComponent(item.name)}')">${t('btnUnlockShort')}</button>
+                        <button class="btn-primary btn-sm" onclick="unlockGame(${item.appId}, '${encodeURIComponent(item.name).replace(/'/g, '%27')}')">${t('btnUnlockShort')}</button>
                     </div>`;
                 container.appendChild(div);
                 const img = div.querySelector('img.game-art');
@@ -2174,7 +2196,9 @@ const char* kRawIndexHtml = R"rawhtml(<!DOCTYPE html>
             }
         }
 
+        let g_detailsRequestSeq = 0;
         async function viewGameDetails(appId, presetInfo = null) {
+            const reqSeq = ++g_detailsRequestSeq;
             const modal = document.getElementById('gameModal');
             document.getElementById('modalTitle').textContent = (presetInfo && presetInfo.name) ? presetInfo.name : t('detailsLoading');
             document.getElementById('modalAppId').textContent = `AppID: ${appId}`;
@@ -2208,6 +2232,7 @@ const char* kRawIndexHtml = R"rawhtml(<!DOCTYPE html>
             try {
                 const res = await fetch(`/api/appdetails?appId=${appId}`);
                 const data = await res.json();
+                if (reqSeq !== g_detailsRequestSeq) return; // user opened another game meanwhile; discard stale data
 
                 document.getElementById('modalTitle').textContent = data.name || `App ${appId}`;
                 document.getElementById('modalDesc').textContent = data.description ||
@@ -2254,6 +2279,7 @@ const char* kRawIndexHtml = R"rawhtml(<!DOCTYPE html>
                     unlockGame(appId, encodeURIComponent(data.name || `App_${appId}`));
                 };
             } catch (e) {
+                if (reqSeq !== g_detailsRequestSeq) return;
                 document.getElementById('modalTitle').textContent = `App ${appId}`;
                 document.getElementById('modalDesc').textContent = t('detailsFailed');
             }
@@ -2315,12 +2341,13 @@ const char* kRawIndexHtml = R"rawhtml(<!DOCTYPE html>
                 const displayName = s.title && s.title.trim() ? s.title.trim() : (s.primaryAppId ? `App ${s.primaryAppId}` : s.fileName);
                 const subText = s.primaryAppId ? `AppID ${s.primaryAppId}` : escapeHtml(s.fileName);
                 const statusText = s.enabled ? t('statusActive') : t('statusDisabled');
+                div.dataset.search = ((s.title || '') + ' ' + (s.fileName || '') + ' ' + (s.primaryAppId || '')).toLowerCase();
                 const launchBtn = s.primaryAppId ? `
                     <button class="btn-primary btn-sm" style="width:32px;padding:6px;" title="${t('btnLaunch')}" aria-label="${t('btnLaunch')}" data-stop-click="1" onclick="window.location.href='steam://run/${s.primaryAppId}'">${ICONS.play}</button>
                 ` : '';
                 const cloudBtns = s.primaryAppId ? `
-                    <button class="btn-secondary btn-sm" style="width:31px;padding:6px;" title="${t('btnBackup')}" aria-label="${t('btnBackup')}" data-stop-click="1" onclick="backupSaves(${s.primaryAppId}, '${encodeURIComponent(displayName)}')">${ICONS.backup}</button>
-                    <button class="btn-secondary btn-sm" style="width:31px;padding:6px;" title="${t('btnRestore')}" aria-label="${t('btnRestore')}" data-stop-click="1" onclick="restoreSaves(${s.primaryAppId}, '${encodeURIComponent(displayName)}')">${ICONS.restore}</button>
+                    <button class="btn-secondary btn-sm" style="width:31px;padding:6px;" title="${t('btnBackup')}" aria-label="${t('btnBackup')}" data-stop-click="1" onclick="backupSaves(${s.primaryAppId}, '${encodeURIComponent(displayName).replace(/'/g, '%27')}')">${ICONS.backup}</button>
+                    <button class="btn-secondary btn-sm" style="width:31px;padding:6px;" title="${t('btnRestore')}" aria-label="${t('btnRestore')}" data-stop-click="1" onclick="restoreSaves(${s.primaryAppId}, '${encodeURIComponent(displayName).replace(/'/g, '%27')}')">${ICONS.restore}</button>
                 ` : '';
                 div.innerHTML = `
                     <div class="row-main" ${s.primaryAppId ? 'style="cursor:pointer;"' : ''} title="${s.primaryAppId ? escapeHtml(displayName) : ''}">
@@ -2333,8 +2360,8 @@ const char* kRawIndexHtml = R"rawhtml(<!DOCTYPE html>
                     <div class="btn-group">
                         ${launchBtn}
                         ${cloudBtns}
-                        <button class="btn-secondary btn-sm" data-stop-click="1" onclick="toggleScript('${encodeURIComponent(s.fullPath)}', ${!s.enabled})">${s.enabled ? t('btnDisable') : t('btnEnable')}</button>
-                        <button class="btn-danger btn-sm" style="width:31px;padding:6px;" title="${t('btnDelete')}" aria-label="${t('btnDelete')}" data-stop-click="1" onclick="deleteScript('${encodeURIComponent(s.fullPath)}')">${ICONS.trash}</button>
+                        <button class="btn-secondary btn-sm" data-stop-click="1" onclick="toggleScript('${encodeURIComponent(s.fullPath).replace(/'/g, '%27')}', ${!s.enabled})">${s.enabled ? t('btnDisable') : t('btnEnable')}</button>
+                        <button class="btn-danger btn-sm" style="width:31px;padding:6px;" title="${t('btnDelete')}" aria-label="${t('btnDelete')}" data-stop-click="1" onclick="deleteScript('${encodeURIComponent(s.fullPath).replace(/'/g, '%27')}')">${ICONS.trash}</button>
                     </div>`;
 
                 // Cover candidates: backend-resolved hashed headerImage -> legacy header.jpg -> cloudflare mirror
@@ -2369,8 +2396,15 @@ const char* kRawIndexHtml = R"rawhtml(<!DOCTYPE html>
                 (s.primaryAppId && s.primaryAppId.toString().includes(q))
             );
         }
+        let g_scriptFilterTimer = null;
         function filterScripts() {
-            renderScripts(filteredScripts());
+            if (g_scriptFilterTimer) clearTimeout(g_scriptFilterTimer);
+            g_scriptFilterTimer = setTimeout(() => {
+                const q = document.getElementById('scriptFilterInput').value.toLowerCase().trim();
+                document.querySelectorAll('#scriptList .list-row').forEach((row) => {
+                    row.style.display = (!q || (row.dataset.search || '').includes(q)) ? '' : 'none';
+                });
+            }, 120);
         }
 
         let savedHasPassword = false;
@@ -2672,14 +2706,30 @@ const char* kRawIndexHtml = R"rawhtml(<!DOCTYPE html>
         }
 
         // Pointer-tracking specular highlight for glass surfaces
+        let initSpecularLastTarget = null;
         (function initSpecular() {
             let raf = null;
             document.addEventListener('pointermove', (e) => {
                 if (raf) return;
                 raf = requestAnimationFrame(() => {
                     raf = null;
-                    const target = e.target instanceof Element ? e.target.closest('.glass') : null;
-                    if (!target) return;
+                    const rawTarget = e.target instanceof Element ? e.target.closest('.glass') : null;
+                    // Only highlight compact chrome surfaces; setting inherited --mx/--my on the
+                    // workspace panels invalidates style for every row on every mouse-move frame.
+                    if (!rawTarget || rawTarget.querySelector('.list-row, .script-list, #scriptList, #searchResults')) {
+                        if (initSpecularLastTarget) {
+                            initSpecularLastTarget.style.removeProperty('--mx');
+                            initSpecularLastTarget.style.removeProperty('--my');
+                            initSpecularLastTarget = null;
+                        }
+                        return;
+                    }
+                    if (initSpecularLastTarget && initSpecularLastTarget !== rawTarget) {
+                        initSpecularLastTarget.style.removeProperty('--mx');
+                        initSpecularLastTarget.style.removeProperty('--my');
+                    }
+                    initSpecularLastTarget = rawTarget;
+                    const target = rawTarget;
                     const rect = target.getBoundingClientRect();
                     target.style.setProperty('--mx', ((e.clientX - rect.left) / rect.width * 100).toFixed(1) + '%');
                     target.style.setProperty('--my', ((e.clientY - rect.top) / rect.height * 100).toFixed(1) + '%');

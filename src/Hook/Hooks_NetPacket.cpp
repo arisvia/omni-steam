@@ -102,12 +102,20 @@ constexpr auto kManifestStaleWindow = std::chrono::minutes(5);
 std::deque<std::pair<uint64_t, std::chrono::steady_clock::time_point>> g_ManifestJobOrder;
 constexpr auto kManifestJobTtl = std::chrono::seconds(120);
 
-// Caller holds g_ManifestMutex.
-void PruneStaleManifestJobs() {
+// Caller holds g_ManifestMutex; returns removed futures to be destroyed AFTER
+// unlocking (destroying the last std::async shared_future joins its HTTP worker,
+// which would otherwise block all CM senders and the receive thread up to ~18s).
+std::vector<std::shared_future<uint64_t>> PruneStaleManifestJobs() {
+    std::vector<std::shared_future<uint64_t>> expired;
     const auto now = std::chrono::steady_clock::now();
-    while (!g_ManifestJobOrder.empty() && now - g_ManifestJobOrder.front().second > kManifestJobTtl) {
+    while (!g_ManifestJobOrder.empty() &&
+           (now - g_ManifestJobOrder.front().second > kManifestJobTtl || g_ManifestJobOrder.size() > 256)) {
         g_ManifestInstantCodes.erase(g_ManifestJobOrder.front().first);
-        g_ManifestFutures.erase(g_ManifestJobOrder.front().first);
+        auto it = g_ManifestFutures.find(g_ManifestJobOrder.front().first);
+        if (it != g_ManifestFutures.end()) {
+            expired.push_back(std::move(it->second));
+            g_ManifestFutures.erase(it);
+        }
         g_ManifestJobOrder.pop_front();
     }
 
@@ -115,6 +123,7 @@ void PruneStaleManifestJobs() {
     for (auto it = g_ManifestInjected.begin(); it != g_ManifestInjected.end();) {
         it = (now - it->second.last > kManifestStaleWindow) ? g_ManifestInjected.erase(it) : std::next(it);
     }
+    return expired;
 }
 
 std::deque<std::vector<uint8_t>> g_LegacyKeyQueue;
@@ -212,11 +221,14 @@ void HandleGetUserStatsResponse(uint64_t jobId, const uint8_t* pHdr, uint32_t cb
     if (appId == 0 || !LuaConfig::Has(appId))
         return;
 
+    // Never rewrite a failed/empty response into an empty-body k_EResultOK packet:
+    // that schema-less success is the exact crash pattern from StatsResponse.
+    if (!cbBody)
+        return;
     auto pruned = ProtoFields::WithoutFields(pBody, cbBody, {4});
-    std::vector<uint8_t> cleanBody;
-    if (pruned) {
-        cleanBody = std::move(*pruned);
-    }
+    if (!pruned || pruned->empty())
+        return;
+    std::vector<uint8_t> cleanBody = std::move(*pruned);
     // No eresult in CPlayer_GetUserStats_Response: it lives in the CM proto header
     // (patched below). Field 2 here is crc_stats - leave untouched.
 
@@ -244,11 +256,12 @@ void HandleGetUserStatsLegacyResponse(const uint8_t* pHdr, uint32_t cbHdr, const
     if (!LuaConfig::Has(appId))
         return;
 
+    if (!cbBody)
+        return;
     auto pruned = ProtoFields::WithoutFields(pBody, cbBody, {5, 6});
-    std::vector<uint8_t> cleanBody;
-    if (pruned) {
-        cleanBody = std::move(*pruned);
-    }
+    if (!pruned || pruned->empty())
+        return;
+    std::vector<uint8_t> cleanBody = std::move(*pruned);
     ProtoFields::AppendVarintField(cleanBody, 2, static_cast<uint64_t>(k_EResultOK));
     ProtoFields::AppendVarintField(cleanBody, 3, 0);
 
@@ -352,21 +365,27 @@ HOOK_FUNC(BBuildAndAsyncSendFrame, bool, void* pObject, int eWebSocketOpCode, ui
                         }
                     }
 
+                    std::vector<std::shared_future<uint64_t>> expiredFutures;
                     if (cached != 0) {
                         std::lock_guard<std::mutex> lock(g_ManifestMutex);
                         g_ManifestInstantCodes[jobid_source] = cached;
                         g_ManifestJobOrder.emplace_back(jobid_source, std::chrono::steady_clock::now());
-                        PruneStaleManifestJobs();
+                        expiredFutures = PruneStaleManifestJobs();
                     } else if (!ManifestClient::IsNegativeCached(manifestId)) {
-                        auto task = std::async(std::launch::async, [manifestId]() -> uint64_t {
-                            uint64_t code = 0;
-                            ManifestClient::FetchManifestRequestCode(manifestId, &code);
-                            return code;
-                        });
-                        std::lock_guard<std::mutex> lock(g_ManifestMutex);
-                        g_ManifestFutures[jobid_source] = task.share();
-                        g_ManifestJobOrder.emplace_back(jobid_source, std::chrono::steady_clock::now());
-                        PruneStaleManifestJobs();
+                        // Cap concurrent in-flight HTTP fetch threads (avoid thread storms).
+                        {
+                            std::lock_guard<std::mutex> lock(g_ManifestMutex);
+                            if (g_ManifestFutures.size() < 32) {
+                                auto task = std::async(std::launch::async, [manifestId]() -> uint64_t {
+                                    uint64_t code = 0;
+                                    ManifestClient::FetchManifestRequestCode(manifestId, &code);
+                                    return code;
+                                });
+                                g_ManifestFutures[jobid_source] = task.share();
+                                g_ManifestJobOrder.emplace_back(jobid_source, std::chrono::steady_clock::now());
+                            }
+                            expiredFutures = PruneStaleManifestJobs();
+                        }
                     }
                 }
             } else if (target_job_name == "Player.GetUserStats#1") {

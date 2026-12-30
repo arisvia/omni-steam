@@ -33,28 +33,27 @@ HOOK_FUNC(IPCProcessMessage, bool, void* pServer, int32_t hSteamPipe, void* pRea
     if (result && pWrite && pRead) {
         AppId_t activeAppId = Hooks_Misc::GetActiveAppId();
         if (activeAppId != 0) {
-            uint64_t spoofed = AppTicket::GetSpoofSteamID(activeAppId);
-            if (spoofed != 0) {
-                auto* writeBuf = reinterpret_cast<ValveBuffer*>(pWrite);
-                auto* readBuf = reinterpret_cast<ValveBuffer*>(pRead);
-                if (writeBuf && writeBuf->Base() && readBuf && readBuf->Base()) {
-                    constexpr size_t kMinReq = sizeof(SteamIPC::IPCHeader) + sizeof(SteamIPC::InterfaceCallHeader);
-                    if (readBuf->TellPut() >= static_cast<int32_t>(kMinReq)) {
-                        const auto* reqHdr = reinterpret_cast<const SteamIPC::IPCHeader*>(readBuf->Base());
-                        if (reqHdr->command == SteamIPC::EIPCCommand::InterfaceCall) {
-                            const auto* callHdr = reinterpret_cast<const SteamIPC::InterfaceCallHeader*>(
-                                readBuf->Base() + sizeof(SteamIPC::IPCHeader));
-                            if (SteamIPC::IsCandidateGetSteamIDCall(*callHdr)) {
-                                if (SteamIPC::IsGetSteamIDResponse(static_cast<uint32_t>(writeBuf->TellPut()))) {
-                                    uint64_t* pRespSteamId =
-                                        reinterpret_cast<uint64_t*>(writeBuf->Base() + sizeof(SteamIPC::IPCHeader));
-                                    if (*pRespSteamId != 0 && *pRespSteamId != spoofed) {
-                                        spdlog::info("Hooks_IPC: Spoofed IClientUser::GetSteamID for AppID {} (0x{:X} "
-                                                     "-> 0x{:X}, funcHash=0x{:08X})",
-                                                     activeAppId, *pRespSteamId, spoofed, callHdr->funcHash);
-                                        *pRespSteamId = spoofed;
-                                    }
-                                }
+            auto* writeBuf = reinterpret_cast<ValveBuffer*>(pWrite);
+            auto* readBuf = reinterpret_cast<ValveBuffer*>(pRead);
+            if (writeBuf && writeBuf->Base() && readBuf && readBuf->Base()) {
+                constexpr size_t kMinReq = sizeof(SteamIPC::IPCHeader) + sizeof(SteamIPC::InterfaceCallHeader);
+                if (readBuf->TellPut() >= static_cast<int32_t>(kMinReq)) {
+                    const auto* reqHdr = reinterpret_cast<const SteamIPC::IPCHeader*>(readBuf->Base());
+                    if (reqHdr->command == SteamIPC::EIPCCommand::InterfaceCall) {
+                        const auto* callHdr = reinterpret_cast<const SteamIPC::InterfaceCallHeader*>(
+                            readBuf->Base() + sizeof(SteamIPC::IPCHeader));
+                        // Cheap candidate filter BEFORE registry/file ticket I/O in
+                        // GetSpoofSteamID: this hook runs on EVERY IPC interface call.
+                        if (SteamIPC::IsCandidateGetSteamIDCall(*callHdr) &&
+                            SteamIPC::IsGetSteamIDResponse(static_cast<uint32_t>(writeBuf->TellPut()))) {
+                            uint64_t spoofed = AppTicket::GetSpoofSteamID(activeAppId);
+                            uint64_t* pRespSteamId =
+                                reinterpret_cast<uint64_t*>(writeBuf->Base() + sizeof(SteamIPC::IPCHeader));
+                            if (spoofed != 0 && *pRespSteamId != 0 && *pRespSteamId != spoofed) {
+                                spdlog::info("Hooks_IPC: Spoofed IClientUser::GetSteamID for AppID {} (0x{:X} "
+                                             "-> 0x{:X}, funcHash=0x{:08X})",
+                                             activeAppId, *pRespSteamId, spoofed, callHdr->funcHash);
+                                *pRespSteamId = spoofed;
                             }
                         }
                     }
