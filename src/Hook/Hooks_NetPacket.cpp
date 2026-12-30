@@ -93,9 +93,6 @@ struct InjectedCodeState {
 };
 std::unordered_map<uint64_t, InjectedCodeState> g_ManifestInjected;
 
-// Tolerate a few re-issues (transient CDN/network failure) before dropping a cached
-// code; the observed 401 case retried a single stale code hundreds of times.
-constexpr int kManifestStaleAttempts = 3;
 constexpr auto kManifestStaleWindow = std::chrono::minutes(5);
 
 // Insertion order + TTL: unanswered jobs (disconnect/lost packet) would grow both maps unbounded.

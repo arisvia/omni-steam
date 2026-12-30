@@ -117,6 +117,11 @@ jobs:
           cmake -B build ${{ matrix.cmake_args }} $EXTRA_ARGS -DBUILD_TESTS=ON
       - name: Code quality gate (includes / balance / CMake coverage)
         run: python tools/check_code.py
+      # Formatting is source-only (clang-format --dry-run needs no compiled
+      # objects), so fail fast BEFORE the multi-minute build instead of after it.
+      - name: Formatting gate (clang-format)
+        if: matrix.run_lint
+        run: cmake --build build --target check-format
       - name: Build OmniSteam
         run: |
           # Bound the concurrency instead of letting the generator pick. Bare
@@ -132,11 +137,8 @@ jobs:
           fi
       # Static analysis runs on the Linux leg only: it needs the generated
       # headers + compile_commands.json from a completed build, and one
-      # toolchain (clang on ubuntu) is enough to gate style and bugprone
+      # toolchain (clang on ubuntu) is enough to gate bugprone and compiler
       # checks. Windows/macOS legs still build and test the same sources.
-      - name: Formatting gate (clang-format)
-        if: matrix.run_lint
-        run: cmake --build build --target check-format
       - name: Static analysis gate (clang-tidy)
         if: matrix.run_lint
         run: cmake --build build --target lint

@@ -1,0 +1,17 @@
+#!/bin/sh
+# Auto-format staged C++ files with clang-format so CI's check-format gate
+# never fails on formatting after a multi-minute build.
+if ! command -v clang-format >/dev/null 2>&1; then
+    exit 0
+fi
+files=$(git diff --cached --name-only --diff-filter=ACM | grep -E '\.(cpp|cc|cxx|h|hpp)$' || true)
+if [ -z "$files" ]; then
+    exit 0
+fi
+echo "pre-commit: running clang-format on staged C++ files..."
+clang-format -i $files
+# Re-stage files that are still fully staged (no unstaged hunks); if a file has
+# partial unstaged edits, formatting it whole and adding would stage extras,
+# so re-add normally (repository convention stages whole files).
+git add $files
+exit 0

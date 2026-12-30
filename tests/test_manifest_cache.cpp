@@ -8,9 +8,9 @@
 // cases run in child invocations of this same binary with a crafted cache.
 #include "omni_check.h"
 
+#include <chrono>
 #include <cstdint>
 #include <cstdlib>
-#include <chrono>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -40,7 +40,8 @@ fs::path CacheFile(const fs::path& cacheDir) {
 void WriteRecord(std::ofstream& out, uint64_t gid, uint64_t code, int64_t ageSec = 60) {
     out.write(reinterpret_cast<const char*>(&gid), sizeof(gid));
     out.write(reinterpret_cast<const char*>(&code), sizeof(code));
-    const int64_t nowEpoch = static_cast<int64_t>(std::chrono::system_clock::to_time_t(std::chrono::system_clock::now()));
+    const int64_t nowEpoch =
+        static_cast<int64_t>(std::chrono::system_clock::to_time_t(std::chrono::system_clock::now()));
     int64_t epoch = nowEpoch - ageSec;
     out.write(reinterpret_cast<const char*>(&epoch), sizeof(epoch));
 }

@@ -29,7 +29,7 @@ constexpr auto kNegativeTtl = std::chrono::minutes(5);
 // codes cause HTTP 401 on manifest download). Keep a conservative 12-min TTL.
 constexpr auto kPositiveTtl = std::chrono::minutes(12);
 constexpr uint32_t kDiskMagic = 0x4D524351; // "QCRM"
-constexpr uint32_t kDiskVersion = 2;       // v2 stores fetch timestamps alongside codes
+constexpr uint32_t kDiskVersion = 2;        // v2 stores fetch timestamps alongside codes
 
 std::mutex g_cacheMutex;
 // manifestGid -> (code, fetch time). TTL-checked on every read.
@@ -67,7 +67,13 @@ void RewriteDiskCacheLocked() {
             out.write(reinterpret_cast<const char*>(&item.second.first), sizeof(item.second.first));
             // Absolute Unix epoch seconds when fetched (derived from steady_clock
             // elapsed so time spent on disk counts towards TTL after restart).
-            const auto fetchedSystem = std::chrono::system_clock::now() - (std::chrono::steady_clock::now() - item.second.second);
+            // Convert the elapsed steady duration into system_clock::duration explicitly:
+            // system_clock period differs by platform (ns on MSVC/glibc, us on libc++)
+            // and cannot implicitly construct time_point from a nano duration.
+            const auto ageDur = std::chrono::steady_clock::now() - item.second.second;
+            const auto fetchedSystem = std::chrono::system_clock::time_point(
+                std::chrono::system_clock::now().time_since_epoch() -
+                std::chrono::duration_cast<std::chrono::system_clock::duration>(ageDur));
             const int64_t epochSec = static_cast<int64_t>(std::chrono::system_clock::to_time_t(fetchedSystem));
             out.write(reinterpret_cast<const char*>(&epochSec), sizeof(epochSec));
         }
@@ -104,7 +110,8 @@ void LoadDiskCacheLocked() {
         return;
 
     const auto now = std::chrono::steady_clock::now();
-    const int64_t nowEpochSec = static_cast<int64_t>(std::chrono::system_clock::to_time_t(std::chrono::system_clock::now()));
+    const int64_t nowEpochSec =
+        static_cast<int64_t>(std::chrono::system_clock::to_time_t(std::chrono::system_clock::now()));
     bool dirty = false;
 
     if (version == 1) {
@@ -124,7 +131,8 @@ void LoadDiskCacheLocked() {
             in.read(reinterpret_cast<char*>(&epochSec), sizeof(epochSec));
             if (!in.good())
                 break;
-            if (gid == 0 || code == 0 || epochSec <= 0 || nowEpochSec - epochSec >= 12 * 60 || nowEpochSec < epochSec - 60) {
+            if (gid == 0 || code == 0 || epochSec <= 0 || nowEpochSec - epochSec >= 12LL * 60 ||
+                nowEpochSec < epochSec - 60) {
                 dirty = true; // drop expired/invalid entries
                 continue;
             }

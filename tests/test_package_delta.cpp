@@ -117,8 +117,12 @@ void TestGrowInPlaceWhenCapacitySuffices() {
     std::cout << "[PASS] TestGrowInPlaceWhenCapacitySuffices\n";
 }
 
-void* TestPlatFallbackAlloc(size_t bytes) { return std::malloc(bytes); }
-void TestPlatFallbackFree(void* p) { std::free(p); }
+void* TestPlatFallbackAlloc(size_t bytes) {
+    return std::malloc(bytes);
+}
+void TestPlatFallbackFree(void* p) {
+    std::free(p);
+}
 
 void TestGrowMallocFallbackWhenUnresolved() {
     detail::SetCUtlMemoryGrowForTests(nullptr); // native routine unresolved

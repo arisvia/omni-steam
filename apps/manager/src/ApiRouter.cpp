@@ -1095,7 +1095,7 @@ std::string ApiRouter::HandleRequest(const std::string& request) {
             if (pwdId.empty())
                 return true;
             const std::string tokenBody = "{\"pwd_id\":\"" + OmniPlatform::Encoding::EscapeJson(pwdId) +
-                                           "\",\"passcode\":\"" + OmniPlatform::Encoding::EscapeJson(pwdText) + "\"}";
+                                          "\",\"passcode\":\"" + OmniPlatform::Encoding::EscapeJson(pwdText) + "\"}";
             auto tr =
                 OmniPlatform::Http::Post("https://drive-pc.quark.cn/1/clouddrive/share/sharepage/token?pr=PC&fr=pc",
                                          tokenBody, "application/json", 8000, browserUa.c_str());

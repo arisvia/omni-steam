@@ -28,7 +28,7 @@ namespace fs = std::filesystem;
 namespace Manager {
 
 namespace {
-std::atomic<bool> g_stopRefresh{false}; // cooperative cancel for mirror loop between requests
+std::atomic<bool> g_stopRefresh{false};     // cooperative cancel for mirror loop between requests
 constexpr uint32_t kOmkyMagic = 0x594B4D4F; // "OMKY" in little-endian ('O' | 'M'<<8 | 'K'<<16 | 'Y'<<24)
 constexpr uint32_t kCurrentVersion = 1;
 #pragma pack(push, 1)

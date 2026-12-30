@@ -3,13 +3,13 @@
 #include "ApiRouter.h"
 
 #include <algorithm>
-#include <condition_variable>
-#include <mutex>
 #include <atomic>
 #include <cctype>
 #include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <cstring>
+#include <mutex>
 #include <spdlog/spdlog.h>
 #include <string>
 #include <thread>
@@ -39,10 +39,10 @@ namespace Manager {
 
 namespace {
 
-constexpr size_t kMaxRequestSize = 1024 * 1024;
+constexpr size_t kMaxRequestSize = size_t{1024} * 1024;
 constexpr int kRecvTimeoutSeconds = 15;
-constexpr int kMaxConcurrentClients = 32;     // fast local requests always have room
-constexpr int kMaxConcurrentSlowClients = 6;  // isolate slow external HTTP routes
+constexpr int kMaxConcurrentClients = 32;    // fast local requests always have room
+constexpr int kMaxConcurrentSlowClients = 6; // isolate slow external HTTP routes
 
 std::atomic<bool> g_serverRunning{false};
 std::atomic<int> g_activeClients{0};
@@ -69,12 +69,10 @@ WorkerList& GetWorkers() {
 // dashboard HTML, script toggles, or key lookups.
 bool IsSlowExternalRoute(const std::string& requestLine) {
     static const char* kSlowPrefixes[] = {
-        "GET /api/search",          "GET /api/appdetails", "GET /api/doctor",
-        "POST /api/unlock",         "POST /api/lua-source/search",
-        "POST /api/lua-source/share-link", "POST /api/cloud/backup",
-        "POST /api/cloud/restore",  "POST /api/cloud/test",
-        "POST /api/core/install",   "POST /api/core/uninstall",
-        "POST /api/denuvo/upload",
+        "GET /api/search",        "GET /api/appdetails",         "GET /api/doctor",
+        "POST /api/unlock",       "POST /api/lua-source/search", "POST /api/lua-source/share-link",
+        "POST /api/cloud/backup", "POST /api/cloud/restore",     "POST /api/cloud/test",
+        "POST /api/core/install", "POST /api/core/uninstall",    "POST /api/denuvo/upload",
     };
     for (const char* p : kSlowPrefixes) {
         const std::string prefix(p);
@@ -239,7 +237,8 @@ void HandleClient(SOCKET clientSocket) {
                 g_activeSlowClients.fetch_sub(1);
                 --g_activeClients;
                 SendAll(clientSocket, ApiRouter::MakeHttpResponse(503, "application/json",
-                                                                  "{\"success\":false,\"message\":\"Too many slow external requests in progress, retry shortly\"}"));
+                                                                  "{\"success\":false,\"message\":\"Too many slow "
+                                                                  "external requests in progress, retry shortly\"}"));
                 closesocket(clientSocket);
                 g_workersCv.notify_all(); // notify without holding g_workersMutex
                 return;

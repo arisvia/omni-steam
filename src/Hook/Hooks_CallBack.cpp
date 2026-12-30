@@ -33,8 +33,8 @@ struct SyntheticEntry {
 // (101) or any native callback carrying a non-zero m_hSteamUser.
 std::deque<SyntheticEntry> g_syntheticQueue;
 std::mutex g_queueMutex;
-HSteamPipe g_primaryPipe = 0; // guarded by g_queueMutex
-HSteamUser g_primaryUser = 0; // guarded by g_queueMutex
+HSteamPipe g_primaryPipe = 0;                              // guarded by g_queueMutex
+HSteamUser g_primaryUser = 0;                              // guarded by g_queueMutex
 std::chrono::steady_clock::time_point g_lastLicensePost{}; // guarded by g_queueMutex
 
 thread_local HSteamPipe t_lastSyntheticPipe = 0; // 0 = last callback on this thread was native
@@ -142,8 +142,7 @@ void PostLicensesUpdated(HSteamUser hUser) {
         std::lock_guard<std::mutex> lock(g_queueMutex);
         const auto now = std::chrono::steady_clock::now();
         // Minimum 2s interval between synthetic license notifications.
-        if (g_lastLicensePost.time_since_epoch().count() != 0 &&
-            (now - g_lastLicensePost) < std::chrono::seconds(2)) {
+        if (g_lastLicensePost.time_since_epoch().count() != 0 && (now - g_lastLicensePost) < std::chrono::seconds(2)) {
             return;
         }
         g_lastLicensePost = now;
@@ -175,7 +174,6 @@ void Uninstall() {
         DETACH_HOOK(fnFree, Steam_FreeLastCallback);
     }
 }
-
 
 namespace detail {
 void ResetCallbackStateForTests() {

@@ -1,11 +1,19 @@
-#include "Hook/Hooks_CallBack.h"
-#include "OmniPlatform/SteamTypes.h"
 #include "omni_check.h"
-#include <cstdint>
 
+#include <cstdint>
 #include <string>
-namespace HookManager { void SetHookActive(const char*, bool) {} }
-namespace PatternLoader { uintptr_t GetFunctionAddress(const std::string&) { return 0; } }
+
+#include "OmniPlatform/SteamTypes.h"
+
+#include "Hook/Hooks_CallBack.h"
+namespace HookManager {
+void SetHookActive(const char*, bool) {}
+} // namespace HookManager
+namespace PatternLoader {
+uintptr_t GetFunctionAddress(const std::string&) {
+    return 0;
+}
+} // namespace PatternLoader
 
 #include <iostream>
 
@@ -32,14 +40,14 @@ int main() {
     CallbackMsg_t msg{};
     // Native target is null offline (oSteam_BGetCallback == nullptr -> returns false).
     OMNI_CHECK(!detail::DispatchGetCallbackForTests(999, &msg)); // untouched -> native returns false
-    OMNI_CHECK(detail::PendingCallbackCountForTests() == 1);    // still queued, not consumed by pipe 999
+    OMNI_CHECK(detail::PendingCallbackCountForTests() == 1);     // still queued, not consumed by pipe 999
 
     // 4. After learning primary pipe 42 & user 1234: only pipe 42 receives it, with user 1234 filled in.
     detail::SetNativeCallbacksForTests(42, 1234);
     OMNI_CHECK(!detail::DispatchGetCallbackForTests(888, &msg)); // wrong pipe -> not delivered
     OMNI_CHECK(detail::PendingCallbackCountForTests() == 1);
 
-    OMNI_CHECK(detail::DispatchGetCallbackForTests(42, &msg));   // primary pipe -> delivered
+    OMNI_CHECK(detail::DispatchGetCallbackForTests(42, &msg)); // primary pipe -> delivered
     OMNI_CHECK(detail::PendingCallbackCountForTests() == 0);
     OMNI_CHECK(msg.m_iCallback == k_iCallback_LicensesUpdated);
     OMNI_CHECK(msg.m_hSteamUser == 1234);

@@ -289,7 +289,7 @@ InstallResult CoreInstaller::InstallCore(const std::string& channel) {
         existsError.clear();
         if (fs::exists(xinputDll, existsError) && !existsError) {
             if (!DeployBinaryAllowingLocked(xinputDll, (fs::path(steamPath) / "xinput1_4.dll").generic_string(),
-                                             copyErr))
+                                            copyErr))
                 return {false, "Failed to deploy local xinput1_4 proxy: " + copyErr};
             entryPoints += " + xinput1_4.dll";
         }
@@ -348,9 +348,12 @@ InstallResult CoreInstaller::InstallCore(const std::string& channel) {
                     const std::string target = (fs::path(steamPath) / name).generic_string();
                     std::error_code testEc;
                     // Probe writability by opening for append (fails if mapped by running Steam).
-                    { std::ofstream probe(target, std::ios::binary | std::ios::app); if (!probe) {
-                        fs::rename(target, target + ".bak", testEc);
-                    } }
+                    {
+                        std::ofstream probe(target, std::ios::binary | std::ios::app);
+                        if (!probe) {
+                            fs::rename(target, target + ".bak", testEc);
+                        }
+                    }
                 }
                 std::string unpackCmd =
                     "tar -xf \"" + tempPackage + "\" -C \"" + steamPath +
