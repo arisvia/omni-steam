@@ -101,7 +101,10 @@ jobs:
 
       - name: Build OmniSteam Core & CLI (Windows/macOS)
         if: runner.os != 'Linux'
-        run: cmake --build build --config Release --parallel
+        # Bound concurrency: bare `--parallel` (make -j with no limit on macOS
+        # Makefile generator) compiles arm64+x86_64 slices unbounded and
+        # oversubscribes the 3-vCPU/7GB macOS runner into memory thrashing.
+        run: cmake --build build --config Release --parallel 2
 
       # A tag push bypasses ci.yml (branches: [main]); the release pipeline must
       # run the same gates itself or a broken tag could ship.
