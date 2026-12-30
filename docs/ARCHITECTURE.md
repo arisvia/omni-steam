@@ -17,7 +17,7 @@
 | 注入载体 | `xinput1_4.dll` 代理劫持 | `LD_PRELOAD`（Manager 自动启动） | `DYLD_INSERT_LIBRARIES`（Manager 自动启动；spawn interpose 重注入） |
 | Hook 引擎 (funchook) | ✅ | ✅ | ✅（universal；arm64 `mprotect` 实测可用） |
 | 函数签名库 | ✅ 15 函数 | ✅ 16 函数（含 `OptedInMaskImpl` 兜底） | ✅ 16 函数双 slice（`rva`/`rva_arm64` 按加载 slice 选择） |
-| 所有权/解密/请求码解锁 | ✅ | ✅ 主链路锚点齐备；`CUtlMemoryGrow` 设计挂起（malloc 兜底） | ✅ 同左（arm64 slice 原生覆盖） |
+| 所有权/解密/请求码解锁 | ✅ | ✅ 主链路锚点齐备；`CUtlMemoryGrow` 设计挂起（Plat_Alloc 原生堆兜底） | ✅ 同左（arm64 slice 原生覆盖） |
 | Manager CLI/Web/云存档 | ✅ | ✅ | ✅ |
 
 ## 2. 全链路数据流（Unlock 主链路）
@@ -98,7 +98,7 @@
 | 项 | 现状 |
 | :--- | :--- |
 | `addinject` DLL 注入 | 仅 Windows（CreateRemoteThread，跨位数防护）；POSIX 显式返回失败 |
-| `CUtlMemoryGrow` | 设计挂起，malloc 兜底（ROADMAP §2 条目 2） |
+| `CUtlMemoryGrow` | 设计挂起，Plat_Alloc 原生堆兜底（ROADMAP §2 条目 2） |
 | Linux `steamui.so` | 只随桌面客户端发布（steamcmd 无此模块）；经 steamrt64 自更新构建收割后 UI 钩子已附着，宿主从未启动桌面客户端时该项可选 |
 
 已完成项（addtoken、Stats 上报、仪表盘鉴权、Denuvo 隐身交付、IPC 回调安全拦截）见 ROADMAP §1；设计依据：[RFC 001](rfc/RFC_001_STEALTH_DENUVO_TICKET_DELIVERY.md)（纯协议层票据交付，规避命名管道/跨进程代理检测）、[RFC 002](rfc/RFC_002_SAFE_IPC_CALLBACK_HOOKING.md)（C API 边界 + 异步事件队列）。

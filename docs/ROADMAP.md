@@ -22,7 +22,7 @@
 已闭环条目的技术细节与历史决策过程见 [history/ROADMAP_ARCHIVE.md](history/ROADMAP_ARCHIVE.md)。
 
 1. **签名锚点补全**：✅ 完成。重定位解析（ELF addend / Mach-O rebase + chained fixups）打通 strip 后 RTTI 遍历，Windows 锚点按 Itanium 槽位序跨 ABI 移植；win 15 / lin 16 / mac 16 函数，`validate_signatures.py` 双机制交叉校验守门。
-2. **Package 0 扩容**：✅ 主链路完成。`GetPackageInfo` 三平台自动派生（被调指纹 + `package_info_print` 注册点双机制）；许可双链 `MarkLicenseAsChanged` / `ProcessPendingLicenseUpdates` 已发布；`CUtlMemoryGrow` 设计挂起（钩子可选、malloc 兜底，fail-closed 不发布）。
+2. **Package 0 扩容**：✅ 主链路完成。`GetPackageInfo` 三平台自动派生（被调指纹 + `package_info_print` 注册点双机制）；许可双链 `MarkLicenseAsChanged` / `ProcessPendingLicenseUpdates` 已发布；`CUtlMemoryGrow` 设计挂起（钩子可选、Plat_Alloc 原生堆兜底，fail-closed 不发布）。
 3. **steamui 库可见性**：✅ 三平台端到端接线完成。steamclient / steamui 双模块各自哈希、基址与应用 TOML；fat Mach-O `rva` + `rva_arm64` 按已装载 slice 选择（缺字段 fail-closed）；arm64 slice 16/16 由四类 slice 原生机制覆盖。
 4. **ABI 逐平台验证（静态已闭环；带账号复看待补）**：`tools/verify_abi_layout.py` 在已发布 RVA 上反汇编 `CheckAppOwnership` 核对钩子写入字段语义，一字节位移负向对照全部被拒，接入三平台 CI。Windows 带账号复看已完成：库内注入与下载启动通过，**完整安装未验收**。**未闭环**：Linux/macOS 带账号复看与完整安装验收（步骤见 `docs/TESTING.md` §布局锚点复看）。已知限制：探针判据 `PackageId!=0` 与 Package 0 注入（`kInjectedPackageId=0`）冲突，注入许可恒被判不自洽，`matched==0→FAIL` 误报漂移；关闭判据改为"mismatch 日志无 `packageId != 0`"，判据待改（见 TESTING.md §五.2）。
 5. **i386 移除**：✅ 完成，不留"跳过"兼容层。32 位工具链直接 `FATAL_ERROR`；收割按位置只枚举三处 64 位树，32 位镜像硬报错；仅 Valve 自身启动链保留 32 位（文件内已注明归属）。
