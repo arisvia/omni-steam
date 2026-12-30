@@ -383,9 +383,9 @@ HOOK_FUNC(BBuildAndAsyncSendFrame, bool, void* pObject, int eWebSocketOpCode, ui
                             std::lock_guard<std::mutex> lock(g_ManifestMutex);
                             if (g_ManifestFutures.size() < 32 &&
                                 g_ManifestFutures.find(jobid_source) == g_ManifestFutures.end()) {
-                                auto task = std::async(std::launch::async, [manifestId]() -> uint64_t {
+                                auto task = std::async(std::launch::async, [manifestId, depotId]() -> uint64_t {
                                     uint64_t code = 0;
-                                    ManifestClient::RefreshRequestCode(manifestId, &code);
+                                    ManifestClient::RefreshRequestCode(manifestId, &code, depotId);
                                     return code;
                                 });
                                 g_ManifestFutures[jobid_source] = task.share();

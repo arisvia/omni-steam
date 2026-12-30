@@ -164,18 +164,24 @@ struct UpstreamResult {
     uint64_t code = 0;
 };
 
-// wudrm responded reliably while opensteamtool (Cloudflare 403) and steam.run
-// (500) were failing on 2026-12-30. Track per-provider failures and skip failing
-// providers for a cooldown instead of burning 6s per dead mirror on every lookup.
-const char* const kManifestProviderChain[] = {OmniEndpoints::Manifest::kWuDrmUrl,
-                                              OmniEndpoints::Manifest::kOpenSteamToolUrl,
-                                              OmniEndpoints::Manifest::kSteamRunUrl};
+// Verified 2026-12-30: https://gmrc.wudrm.com works & is fastest (~0.5s, use HTTPS
+// over HTTP to avoid middlebox/ISP tampering with the numeric code); 20770407.xyz
+// works (~2-3s, requires depot_id in path); ManifestDeX returned codes giving
+// CDN HTTP 401 (not adopted); opensteamtool (CF 403) & steam.run (500/502) are
+// demoted to last-resort fallbacks and cooled down automatically on failure.
+constexpr size_t kProviderCount = 4;
+const char* const kManifestProviderChain[kProviderCount] = {
+    "https://gmrc.wudrm.com/manifest",
+    "https://20770407.xyz/manifest/{depotId}",
+    OmniEndpoints::Manifest::kOpenSteamToolUrl,
+    OmniEndpoints::Manifest::kSteamRunUrl,
+};
 
 std::mutex g_failoverMutex;
 std::string g_lastGoodManifestBase;
 int g_lastGoodCodeSource = -1;
-int g_providerFailures[3] = {0, 0, 0};
-std::chrono::steady_clock::time_point g_providerCooldownUntil[3];
+int g_providerFailures[kProviderCount] = {0, 0, 0, 0};
+std::chrono::steady_clock::time_point g_providerCooldownUntil[kProviderCount];
 
 bool IsBuiltInProvider(const std::string& base) {
     for (const char* candidate : kManifestProviderChain) {
@@ -185,12 +191,22 @@ bool IsBuiltInProvider(const std::string& base) {
     return false;
 }
 
-UpstreamResult QueryProviderBase(const std::string& base, const std::string& gidStr) {
+UpstreamResult QueryProviderBase(const std::string& base, const std::string& gidStr, uint32_t depotId) {
     UpstreamResult r;
     if (base.empty())
         return r;
-    std::string url = base + "/" + gidStr;
-    auto resp = OmniPlatform::Http::Get(url, 5000);
+    std::string url;
+    const std::string token = "{depotId}";
+    const size_t tpos = base.find(token);
+    if (tpos != std::string::npos) {
+        // Requires a non-zero depotId (20770407.xyz returns 400 without it).
+        if (depotId == 0)
+            return r;
+        url = base.substr(0, tpos) + std::to_string(depotId) + base.substr(tpos + token.size()) + "/" + gidStr;
+    } else {
+        url = base + "/" + gidStr;
+    }
+    auto resp = OmniPlatform::Http::Get(url, 4500);
     if (resp.statusCode != 200 || resp.body.empty())
         return r;
     if (base == OmniEndpoints::Manifest::kSteamRunUrl) {
@@ -251,6 +267,10 @@ ManifestDownloadResult RequestManifest(uint32_t depotId, uint64_t manifestId, co
     candidates.push_back(primary);
     if (IsBuiltInProvider(primary)) {
         for (const char* base : kManifestProviderChain) {
+            // Manifest download endpoint differs from request-code template URLs;
+            // skip request-code templates containing placeholders here.
+            if (std::string(base).find("{") != std::string::npos)
+                continue;
             if (std::find(candidates.begin(), candidates.end(), base) == candidates.end())
                 candidates.emplace_back(base);
         }
@@ -346,32 +366,31 @@ void InvalidateRequestCode(uint64_t manifestGid) {
     RewriteDiskCacheLocked();
 }
 
-bool RefreshRequestCode(uint64_t manifestGid, uint64_t* outCode) {
+bool RefreshRequestCode(uint64_t manifestGid, uint64_t* outCode, uint32_t depotId) {
     if (!outCode || manifestGid == 0)
         return false;
     *outCode = 0;
 
-    // Do NOT serve positive cache here: caller explicitly needs a fresh code.
     std::string gidStr = std::to_string(manifestGid);
-    constexpr size_t kChainSize = sizeof(kManifestProviderChain) / sizeof(kManifestProviderChain[0]);
     int start = 0;
     const auto nowT = std::chrono::steady_clock::now();
     {
         std::lock_guard<std::mutex> lock(g_failoverMutex);
-        if (g_lastGoodCodeSource >= 0 && g_lastGoodCodeSource < static_cast<int>(kChainSize))
+        if (g_lastGoodCodeSource >= 0 && g_lastGoodCodeSource < static_cast<int>(kProviderCount))
             start = g_lastGoodCodeSource;
     }
 
-    // Try last-good first, then remaining providers that are not in cooldown.
+    // Two passes: pass 0 skips providers in failure cooldown; pass 1 (only if all
+    // failed in pass 0) retries any cooling provider as a last resort.
     for (size_t pass = 0; pass < 2; ++pass) {
-        for (size_t step = 0; step < kChainSize; ++step) {
-            const size_t index = (static_cast<size_t>(start) + step) % kChainSize;
+        for (size_t step = 0; step < kProviderCount; ++step) {
+            const size_t index = (static_cast<size_t>(start) + step) % kProviderCount;
             if (pass == 0) {
                 std::lock_guard<std::mutex> lock(g_failoverMutex);
                 if (nowT < g_providerCooldownUntil[index])
-                    continue; // skip known-dead provider until cooldown expires
+                    continue;
             }
-            UpstreamResult r = QueryProviderBase(kManifestProviderChain[index], gidStr);
+            UpstreamResult r = QueryProviderBase(kManifestProviderChain[index], gidStr, depotId);
             if (!r.success) {
                 std::lock_guard<std::mutex> lock(g_failoverMutex);
                 ++g_providerFailures[index];
@@ -398,7 +417,7 @@ bool RefreshRequestCode(uint64_t manifestGid, uint64_t* outCode) {
     return false;
 }
 
-bool FetchManifestRequestCode(uint64_t manifestGid, uint64_t* outCode) {
+bool FetchManifestRequestCode(uint64_t manifestGid, uint64_t* outCode, uint32_t depotId) {
     if (!outCode || manifestGid == 0)
         return false;
     *outCode = 0;
@@ -411,7 +430,7 @@ bool FetchManifestRequestCode(uint64_t manifestGid, uint64_t* outCode) {
 
     if (IsNegativeCached(manifestGid))
         return false;
-    return RefreshRequestCode(manifestGid, outCode);
+    return RefreshRequestCode(manifestGid, outCode, depotId);
 }
 
 } // namespace ManifestClient

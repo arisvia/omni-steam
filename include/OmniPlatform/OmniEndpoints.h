@@ -41,7 +41,7 @@ inline constexpr const char* kSteamRunUpstream = "steamrun";
 inline constexpr const char* kWuDrmUpstream = "wudrm";
 inline constexpr const char* kOpenSteamToolUrl = "https://manifest.opensteamtool.com";
 inline constexpr const char* kSteamRunUrl = "https://manifest.steam.run/api/manifest";
-inline constexpr const char* kWuDrmUrl = "http://gmrc.wudrm.com/manifest";
+inline constexpr const char* kWuDrmUrl = "https://gmrc.wudrm.com/manifest";
 // Full manifest download endpoint: append "/<depot_id>/<manifest_gid>".
 inline constexpr const char* kManifestDownloadBase = "https://manifest.opensteamtool.com";
 } // namespace Manifest
