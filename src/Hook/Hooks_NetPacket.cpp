@@ -102,28 +102,32 @@ constexpr auto kManifestStaleWindow = std::chrono::minutes(5);
 std::deque<std::pair<uint64_t, std::chrono::steady_clock::time_point>> g_ManifestJobOrder;
 constexpr auto kManifestJobTtl = std::chrono::seconds(120);
 
-// Caller holds g_ManifestMutex; returns removed futures to be destroyed AFTER
-// unlocking (destroying the last std::async shared_future joins its HTTP worker,
-// which would otherwise block all CM senders and the receive thread up to ~18s).
-std::vector<std::shared_future<uint64_t>> PruneStaleManifestJobs() {
-    std::vector<std::shared_future<uint64_t>> expired;
+// Caller holds g_ManifestMutex. Only prune jobs whose futures are ALREADY READY
+// (wait_for(0)); destroying an unfinished std::async shared_future joins its HTTP
+// worker thread, which would block the CM send thread on slow providers.
+void PruneStaleManifestJobs() {
     const auto now = std::chrono::steady_clock::now();
-    while (!g_ManifestJobOrder.empty() &&
-           (now - g_ManifestJobOrder.front().second > kManifestJobTtl || g_ManifestJobOrder.size() > 256)) {
-        g_ManifestInstantCodes.erase(g_ManifestJobOrder.front().first);
-        auto it = g_ManifestFutures.find(g_ManifestJobOrder.front().first);
-        if (it != g_ManifestFutures.end()) {
-            expired.push_back(std::move(it->second));
-            g_ManifestFutures.erase(it);
+    for (auto it = g_ManifestJobOrder.begin(); it != g_ManifestJobOrder.end();) {
+        if (now - it->second < kManifestJobTtl) {
+            ++it;
+            continue;
         }
-        g_ManifestJobOrder.pop_front();
+        auto fit = g_ManifestFutures.find(it->first);
+        if (fit != g_ManifestFutures.end()) {
+            if (fit->second.wait_for(std::chrono::milliseconds(0)) != std::future_status::ready) {
+                ++it; // still fetching: retry on next TTL pass (bounded by in-flight cap)
+                continue;
+            }
+            g_ManifestFutures.erase(fit);
+        }
+        g_ManifestInstantCodes.erase(it->first);
+        it = g_ManifestJobOrder.erase(it);
     }
 
     // Per-GID state has no job to age it out; drop quiet entries or they live forever.
     for (auto it = g_ManifestInjected.begin(); it != g_ManifestInjected.end();) {
         it = (now - it->second.last > kManifestStaleWindow) ? g_ManifestInjected.erase(it) : std::next(it);
     }
-    return expired;
 }
 
 std::deque<std::vector<uint8_t>> g_LegacyKeyQueue;
@@ -365,12 +369,11 @@ HOOK_FUNC(BBuildAndAsyncSendFrame, bool, void* pObject, int eWebSocketOpCode, ui
                         }
                     }
 
-                    std::vector<std::shared_future<uint64_t>> expiredFutures;
                     if (cached != 0) {
                         std::lock_guard<std::mutex> lock(g_ManifestMutex);
                         g_ManifestInstantCodes[jobid_source] = cached;
                         g_ManifestJobOrder.emplace_back(jobid_source, std::chrono::steady_clock::now());
-                        expiredFutures = PruneStaleManifestJobs();
+                        PruneStaleManifestJobs();
                     } else if (!ManifestClient::IsNegativeCached(manifestId)) {
                         // Cap concurrent in-flight HTTP fetch threads (avoid thread storms).
                         {
@@ -384,7 +387,7 @@ HOOK_FUNC(BBuildAndAsyncSendFrame, bool, void* pObject, int eWebSocketOpCode, ui
                                 g_ManifestFutures[jobid_source] = task.share();
                                 g_ManifestJobOrder.emplace_back(jobid_source, std::chrono::steady_clock::now());
                             }
-                            expiredFutures = PruneStaleManifestJobs();
+                            PruneStaleManifestJobs();
                         }
                     }
                 }
