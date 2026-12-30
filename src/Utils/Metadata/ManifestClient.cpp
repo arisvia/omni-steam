@@ -164,23 +164,21 @@ struct UpstreamResult {
     uint64_t code = 0;
 };
 
-// Verified 2026-12-30: https://gmrc.wudrm.com works & is fastest (~0.5s, use HTTPS
-// over HTTP to avoid middlebox/ISP tampering with the numeric code); 20770407.xyz
-// works (~2-3s, requires depot_id in path); ManifestDeX returned codes giving
-// CDN HTTP 401 (not adopted); opensteamtool (CF 403) & steam.run (500/502) are
-// demoted to last-resort fallbacks and cooled down automatically on failure.
-constexpr size_t kProviderCount = 4;
+// Verified working providers (2026-12-30):
+//  - wudrm (HTTPS): ~0.5s, CDN-verified codes.
+//  - 20770407.xyz: ~2-3s, CDN-verified codes, requires depotId in path.
+// Dead/broken upstreams (opensteamtool Cloudflare 403, steam.run 500/502) are
+// REMOVED from the auto-failover chain so retries never waste seconds on them.
+constexpr size_t kProviderCount = 2;
 const char* const kManifestProviderChain[kProviderCount] = {
     OmniEndpoints::Manifest::kWuDrmUrl,
     "https://20770407.xyz/manifest/{depotId}",
-    OmniEndpoints::Manifest::kOpenSteamToolUrl,
-    OmniEndpoints::Manifest::kSteamRunUrl,
 };
 
 std::mutex g_failoverMutex;
 std::string g_lastGoodManifestBase;
 int g_lastGoodCodeSource = -1;
-int g_providerFailures[kProviderCount] = {0, 0, 0, 0};
+int g_providerFailures[kProviderCount] = {0, 0};
 std::chrono::steady_clock::time_point g_providerCooldownUntil[kProviderCount];
 
 bool IsBuiltInProvider(const std::string& base) {
