@@ -171,7 +171,7 @@ struct UpstreamResult {
 // demoted to last-resort fallbacks and cooled down automatically on failure.
 constexpr size_t kProviderCount = 4;
 const char* const kManifestProviderChain[kProviderCount] = {
-    "https://gmrc.wudrm.com/manifest",
+    OmniEndpoints::Manifest::kWuDrmUrl,
     "https://20770407.xyz/manifest/{depotId}",
     OmniEndpoints::Manifest::kOpenSteamToolUrl,
     OmniEndpoints::Manifest::kSteamRunUrl,
@@ -277,6 +277,10 @@ ManifestDownloadResult RequestManifest(uint32_t depotId, uint64_t manifestId, co
     }
 
     for (const std::string& baseUrl : candidates) {
+        // Only host-root providers (e.g. opensteamtool) expose the keyless /manifest/{depot}/{gid}
+        // file endpoint; request-code-only providers (wudrm) return 400 for it and are skipped.
+        if (baseUrl == OmniEndpoints::Manifest::kWuDrmUrl)
+            continue;
         std::string requestUrl = baseUrl + "/manifest/" + std::to_string(depotId) + "/" + std::to_string(manifestId);
         res.requestUrl = requestUrl;
         spdlog::info("ManifestClient: Fetching manifest for depot {} (manifest_gid: {}) from {}", depotId, manifestId,
