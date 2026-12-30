@@ -39,6 +39,8 @@ class CoreInstaller {
 public:
     static CoreStatusInfo GetStatus();
     static InstallResult InstallCore(const std::string& channel = "release"); // "release" or "nightly"
+    // Best-effort cleanup of .bak files left from hot-deploying over a locked DLL.
+    static void CleanupStaleBackups(const std::string& steamDir = "");
     static bool UninstallCore();
     static std::string GetLatestRemoteVersion(const std::string& channel = "release");
 };

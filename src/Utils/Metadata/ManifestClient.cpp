@@ -172,7 +172,7 @@ struct UpstreamResult {
 constexpr size_t kProviderCount = 2;
 const char* const kManifestProviderChain[kProviderCount] = {
     OmniEndpoints::Manifest::kWuDrmUrl,
-    "https://20770407.xyz/manifest/{depotId}",
+    OmniEndpoints::Manifest::k20770407Url,
 };
 
 std::mutex g_failoverMutex;
@@ -193,16 +193,18 @@ UpstreamResult QueryProviderBase(const std::string& base, const std::string& gid
     UpstreamResult r;
     if (base.empty())
         return r;
-    std::string url;
-    const std::string token = "{depotId}";
-    const size_t tpos = base.find(token);
-    if (tpos != std::string::npos) {
-        // Requires a non-zero depotId (20770407.xyz returns 400 without it).
+    std::string url = base;
+    if (url.find("{depotId}") != std::string::npos) {
         if (depotId == 0)
-            return r;
-        url = base.substr(0, tpos) + std::to_string(depotId) + base.substr(tpos + token.size()) + "/" + gidStr;
+            return r; // providers using {depotId} return 400 without it
+        const size_t pos = url.find("{depotId}");
+        url.replace(pos, 9, std::to_string(depotId));
+    }
+    if (url.find("{gid}") != std::string::npos) {
+        const size_t pos = url.find("{gid}");
+        url.replace(pos, 5, gidStr);
     } else {
-        url = base + "/" + gidStr;
+        url += "/" + gidStr;
     }
     auto resp = OmniPlatform::Http::Get(url, 4500);
     if (resp.statusCode != 200 || resp.body.empty())

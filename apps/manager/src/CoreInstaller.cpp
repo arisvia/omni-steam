@@ -70,7 +70,74 @@ void SyncSignatureFiles() {
         spdlog::info("CoreInstaller: Deployed {} signature file(s) to {}", copied, targetDir);
     }
 }
+#if defined(OMNI_PLATFORM_WINDOWS)
+// Copy `src` onto `dst` even when Steam has `dst` currently loaded/locked.
+// Windows allows renaming a running DLL (only delete/overwrite is denied):
+// rename dst -> dst.bak (or .bak1..N if an old .bak is still locked), then copy src.
+bool DeployBinaryAllowingLocked(const std::string& src, const std::string& dst, std::string& errOut) {
+    std::error_code ec;
+    fs::copy_file(src, dst, fs::copy_options::overwrite_existing, ec);
+    if (!ec)
+        return true;
+
+    // Destination exists and is locked by a running process: try renaming it aside.
+    if (!fs::exists(dst, ec)) {
+        errOut = ec.message();
+        return false;
+    }
+    std::vector<std::string> candidates = {dst + ".bak"};
+    for (int i = 1; i <= 5; ++i)
+        candidates.push_back(dst + ".bak" + std::to_string(i));
+
+    for (const auto& bak : candidates) {
+        std::error_code remEc;
+        fs::remove(bak, remEc); // remove stale unlocked backup first
+        std::error_code renEc;
+        fs::rename(dst, bak, renEc);
+        if (renEc)
+            continue;
+        std::error_code copyEc;
+        fs::copy_file(src, dst, fs::copy_options::overwrite_existing, copyEc);
+        if (copyEc) {
+            // Roll back so existing installation is never left missing its DLL.
+            std::error_code rbEc;
+            fs::rename(bak, dst, rbEc);
+            errOut = copyEc.message();
+            return false;
+        }
+        spdlog::info("CoreInstaller: {} was locked by a running process; moved old copy to {} and installed new DLL",
+                     dst, fs::path(bak).filename().string());
+        return true;
+    }
+
+    errOut = "file is locked and could not be renamed aside";
+    return false;
+}
+#endif
 } // namespace
+
+void CoreInstaller::CleanupStaleBackups(const std::string& steamDir) {
+#if defined(OMNI_PLATFORM_WINDOWS)
+    std::string dir = steamDir;
+    if (dir.empty())
+        dir = OmniPlatform::Paths::GetSteamInstallPath();
+    if (dir.empty())
+        return;
+    std::error_code ec;
+    for (const auto& entry : fs::directory_iterator(dir, ec)) {
+        const std::string name = entry.path().filename().string();
+        if (name.rfind("libomnisteam.dll.bak", 0) == 0 || name.rfind("dwmapi.dll.bak", 0) == 0 ||
+            name.rfind("xinput1_4.dll.bak", 0) == 0) {
+            std::error_code remEc;
+            fs::remove(entry.path(), remEc);
+            if (!remEc)
+                spdlog::info("CoreInstaller: Cleaned stale backup {}", entry.path().string());
+        }
+    }
+#else
+    (void)steamDir;
+#endif
+}
 
 CoreStatusInfo CoreInstaller::GetStatus() {
     CoreStatusInfo info;
@@ -185,6 +252,8 @@ InstallResult CoreInstaller::InstallCore(const std::string& channel) {
                        "omnisteam-core-linux.tar.gz"};
 #endif
 
+    CleanupStaleBackups(steamPath);
+
     // 1. Check local sibling binary files first (for developer or manual unpacked builds)
 #if defined(OMNI_PLATFORM_WINDOWS)
     std::vector<std::string> localSearchDirs = {
@@ -210,22 +279,18 @@ InstallResult CoreInstaller::InstallCore(const std::string& channel) {
             continue;
         }
 
-        std::error_code copyError;
-        fs::copy_file(coreDll, fs::path(steamPath) / "libomnisteam.dll", fs::copy_options::overwrite_existing,
-                      copyError);
-        if (copyError)
-            return {false, "Failed to deploy local Core: " + copyError.message()};
-        fs::copy_file(dwmapiDll, fs::path(steamPath) / "dwmapi.dll", fs::copy_options::overwrite_existing, copyError);
-        if (copyError)
-            return {false, "Failed to deploy local dwmapi proxy: " + copyError.message()};
+        std::string copyErr;
+        if (!DeployBinaryAllowingLocked(coreDll, (fs::path(steamPath) / "libomnisteam.dll").generic_string(), copyErr))
+            return {false, "Failed to deploy local Core: " + copyErr};
+        if (!DeployBinaryAllowingLocked(dwmapiDll, (fs::path(steamPath) / "dwmapi.dll").generic_string(), copyErr))
+            return {false, "Failed to deploy local dwmapi proxy: " + copyErr};
 
         std::string entryPoints = "dwmapi.dll";
         existsError.clear();
         if (fs::exists(xinputDll, existsError) && !existsError) {
-            fs::copy_file(xinputDll, fs::path(steamPath) / "xinput1_4.dll", fs::copy_options::overwrite_existing,
-                          copyError);
-            if (copyError)
-                return {false, "Failed to deploy local xinput1_4 proxy: " + copyError.message()};
+            if (!DeployBinaryAllowingLocked(xinputDll, (fs::path(steamPath) / "xinput1_4.dll").generic_string(),
+                                             copyErr))
+                return {false, "Failed to deploy local xinput1_4 proxy: " + copyErr};
             entryPoints += " + xinput1_4.dll";
         }
 
@@ -279,6 +344,14 @@ InstallResult CoreInstaller::InstallCore(const std::string& channel) {
 
                 // Automatically unpack archive into target Steam directory
 #if defined(OMNI_PLATFORM_WINDOWS)
+                for (const char* name : {"libomnisteam.dll", "dwmapi.dll"}) {
+                    const std::string target = (fs::path(steamPath) / name).generic_string();
+                    std::error_code testEc;
+                    // Probe writability by opening for append (fails if mapped by running Steam).
+                    { std::ofstream probe(target, std::ios::binary | std::ios::app); if (!probe) {
+                        fs::rename(target, target + ".bak", testEc);
+                    } }
+                }
                 std::string unpackCmd =
                     "tar -xf \"" + tempPackage + "\" -C \"" + steamPath +
                     "\" 2>nul || powershell -NoProfile -ExecutionPolicy Bypass -Command \"Expand-Archive -Path '" +

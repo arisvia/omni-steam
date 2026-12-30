@@ -238,6 +238,26 @@ static void InitializeOmniSteam() {
         }
         // 4. Install Detour Hooks
         HookManager::InstallHooks();
+#if defined(OMNI_PLATFORM_WINDOWS)
+        // Clean .bak files left behind when the previous Core DLL was hot-replaced
+        // while locked by an older Steam process. This process loaded the new DLL,
+        // so unmapped .bak files can now be deleted.
+        OmniPlatform::Thread::StartDetached([]() {
+            OmniPlatform::Thread::Sleep(10000);
+            const std::string steamDir = OmniPlatform::Paths::GetSteamInstallPath();
+            if (steamDir.empty())
+                return;
+            std::error_code ec;
+            for (const auto& entry : fs::directory_iterator(steamDir, ec)) {
+                const std::string name = entry.path().filename().string();
+                if (name.rfind("libomnisteam.dll.bak", 0) == 0 || name.rfind("dwmapi.dll.bak", 0) == 0 ||
+                    name.rfind("xinput1_4.dll.bak", 0) == 0) {
+                    std::error_code remEc;
+                    fs::remove(entry.path(), remEc);
+                }
+            }
+        });
+#endif
         OmniPlatform::Thread::StartDetached([targetModule]() {
             for (;;) {
                 UpdateCoreStatus(true, targetModule, LuaConfig::GetUnlockedApps().size());
