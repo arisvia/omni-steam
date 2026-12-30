@@ -216,9 +216,17 @@ jobs:
         id: release_tag
         run: |
           if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
-            echo "tag_name=${GITHUB_REF#refs/tags/}" >> $GITHUB_OUTPUT
-            echo "release_name=Release ${GITHUB_REF#refs/tags/}" >> $GITHUB_OUTPUT
-            echo "prerelease=false" >> $GITHUB_OUTPUT
+            TAG="${GITHUB_REF#refs/tags/}"
+            echo "tag_name=${TAG}" >> $GITHUB_OUTPUT
+            # Pre-release tags carry a suffix like -rc.1 or -beta.1. They must NOT
+            # become /releases/latest, which CoreInstaller's stable channel polls.
+            if [[ "${TAG}" == *-* ]]; then
+              echo "release_name=OmniSteam Pre-release ${TAG}" >> $GITHUB_OUTPUT
+              echo "prerelease=true" >> $GITHUB_OUTPUT
+            else
+              echo "release_name=Release ${TAG}" >> $GITHUB_OUTPUT
+              echo "prerelease=false" >> $GITHUB_OUTPUT
+            fi
           else
             # Rolling dispatch builds must not pollute /releases/latest, which
             # CoreInstaller's stable channel resolves.
