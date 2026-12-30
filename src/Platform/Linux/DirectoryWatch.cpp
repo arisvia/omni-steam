@@ -104,16 +104,35 @@ bool DirectoryWatch::StartWatch(const std::vector<std::string>& directories, con
                             if (isDir && (event->mask & (IN_CREATE | IN_MOVED_TO))) {
                                 // New subdirectory: watch it (and its contents) so
                                 // nested scripts hot-reload from now on.
+                                // inotify reports only the parent mkdir event, not
+                                // files created inside a new subdir before its watch
+                                // existed (e.g. extracting a folder of .lua files).
+                                // Register watches first, then emit a synthetic pass
+                                // over the files already on disk so they reload too.
+                                std::vector<std::string> newWatchedDirs;
                                 int wd = inotify_add_watch(inotifyFd, fullPath.c_str(), kMask);
-                                if (wd >= 0)
+                                if (wd >= 0) {
                                     watchDescriptors[wd] = fullPath;
+                                    newWatchedDirs.push_back(fullPath);
+                                }
                                 std::error_code ec;
                                 for (const auto& sub : std::filesystem::recursive_directory_iterator(fullPath, ec)) {
                                     if (sub.is_directory(ec)) {
                                         int swd =
                                             inotify_add_watch(inotifyFd, sub.path().generic_string().c_str(), kMask);
-                                        if (swd >= 0)
+                                        if (swd >= 0) {
                                             watchDescriptors[swd] = sub.path().generic_string();
+                                            newWatchedDirs.push_back(sub.path().generic_string());
+                                        }
+                                    }
+                                }
+                                for (const auto& watchedDir : newWatchedDirs) {
+                                    std::error_code scanEc;
+                                    for (const auto& fileEntry :
+                                         std::filesystem::directory_iterator(watchedDir, scanEc)) {
+                                        if (fileEntry.is_regular_file(scanEc)) {
+                                            onChange(fileEntry.path().generic_string(), false);
+                                        }
                                     }
                                 }
                             }
