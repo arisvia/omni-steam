@@ -130,7 +130,7 @@ void TestSynthesizedGetUserStatsResponse() {
     OMNI_CHECK(wire == ProtoFields::WireFixed64);
 
     auto eresult = ProtoFields::GetVarintField(hdr, mhdr->headerLength, StatsResponse::kHdrFieldEResult);
-    OMNI_CHECK(eresult && *eresult == static_cast<uint64_t>(k_EResultOK));
+    OMNI_CHECK(eresult && *eresult == static_cast<uint64_t>(k_EResultFail)); // Fail avoids schema-less crash
 
     // Legacy path: preserved proto header, rebuilt body.
     const uint64_t gameId = 1086940;
@@ -148,7 +148,7 @@ void TestSynthesizedGetUserStatsResponse() {
     auto parsedGameId = ProtoFields::GetScalarField(lbody, lbodyLen, StatsResponse::kLegacyFieldGameId, &wire);
     OMNI_CHECK(parsedGameId && *parsedGameId == gameId);
     auto parsedEresult = ProtoFields::GetVarintField(lbody, lbodyLen, StatsResponse::kLegacyFieldEResult);
-    OMNI_CHECK(parsedEresult && *parsedEresult == static_cast<uint64_t>(k_EResultOK));
+    OMNI_CHECK(parsedEresult && *parsedEresult == static_cast<uint64_t>(k_EResultFail));
     auto parsedCrc = ProtoFields::GetVarintField(lbody, lbodyLen, StatsResponse::kLegacyFieldCrcStats);
     OMNI_CHECK(parsedCrc && *parsedCrc == 0);
 

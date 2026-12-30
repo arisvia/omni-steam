@@ -41,6 +41,9 @@ inline constexpr uint32_t kMsgHdrProtoFlag = 0x80000000;
 inline constexpr uint32_t k_EMsgServiceMethodCallFromClient = 151;
 inline constexpr uint32_t k_EMsgServiceMethodResponse = 147;
 inline constexpr int32_t k_EResultOK = 1;
+// Used for locally rejected/no-schema requests instead of a fake empty OK
+// response (fake OK without stats schema crashed Steam's stats job on exit).
+inline constexpr int32_t k_EResultFail = 2;
 inline constexpr uint32_t k_EMsgClientGetLegacyGameKey = 730;
 inline constexpr uint32_t k_EMsgClientGetLegacyGameKeyResponse = 785;
 inline constexpr uint32_t k_EMsgClientGamesPlayed = 742;

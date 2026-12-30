@@ -97,17 +97,22 @@ struct BroadcastGuard {
 };
 
 bool MarkLicenseAsChangedAndProcessUpdates() {
-    Hooks_CallBack::PostLicensesUpdated();
     void* cuser = AtomicLoadPtr(g_pCUser);
     if (!cuser || !oMarkLicenseAsChanged || !oProcessPendingLicenseUpdates) {
         return false;
     }
+    // Guard BEFORE posting the callback or invoking Steam: ProcessPendingLicenseUpdates
+    // re-enters CheckAppOwnership synchronously on the same thread, which used to
+    // queue dozens of duplicate 125 callbacks (observed: 85 callbacks in 1 ms).
     BroadcastGuard guard(g_inBroadcast);
     if (!guard.acquired) {
         return false;
     }
     oMarkLicenseAsChanged(cuser, kInjectedPackageId, true);
     oProcessPendingLicenseUpdates(cuser);
+    // Native ProcessPendingLicenseUpdates already notifies subscribers; one
+    // coalesced synthetic 125 is enough to nudge the UI sidebar refresh.
+    Hooks_CallBack::PostLicensesUpdated();
     spdlog::info("Hooks_Package: Dispatched AppLicensesChanged notification to Steam UI");
     return true;
 }

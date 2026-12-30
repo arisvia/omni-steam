@@ -621,6 +621,10 @@ if(BUILD_TESTS)
     add_test(NAME PicsTokenTests COMMAND test_pics_token)
 
     # 8. Stats/achievements protobuf field manipulation
+    add_executable(test_callbacks tests/test_callbacks.cpp src/Hook/Hooks_CallBack.cpp)
+    target_link_libraries(test_callbacks PRIVATE omnisteam_manager_test_support)
+    add_test(NAME CallbackSafetyTests COMMAND test_callbacks)
+
     add_executable(test_stats_proto tests/test_stats_proto.cpp)
     add_test(NAME StatsProtoTests COMMAND test_stats_proto)
 

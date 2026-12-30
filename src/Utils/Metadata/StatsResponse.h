@@ -41,23 +41,24 @@ inline std::vector<uint8_t> AssemblePacket(uint32_t eMsg, const std::vector<uint
     return pkt;
 }
 
-// Empty k_EResultOK answer to a Player.GetUserStats#1 service call.
+// Failure answer to a Player.GetUserStats#1 service call when no donor exists.
+// Returning k_EResultFail (2) makes Steam's job abort cleanly instead of parsing
+// a schema-less "success" payload (which crashed vstdlib_s64.dll on game exit).
 inline std::vector<uint8_t> BuildServiceResponse(uint64_t jobId, const std::string& jobName) {
     std::vector<uint8_t> header;
     ProtoFields::AppendFixed64Field(header, kHdrFieldJobIdTarget, jobId);
     ProtoFields::AppendBytesField(header, kHdrFieldJobName, reinterpret_cast<const uint8_t*>(jobName.data()),
                                   jobName.size());
-    ProtoFields::AppendVarintField(header, kHdrFieldEResult, static_cast<uint64_t>(k_EResultOK));
+    ProtoFields::AppendVarintField(header, kHdrFieldEResult, static_cast<uint64_t>(k_EResultFail));
     return AssemblePacket(k_EMsgServiceMethodResponse, header, {});
 }
 
-// Empty k_EResultOK answer to legacy CMsgClientGetUserStats (eMsg 818); caller's
-// proto header preserved verbatim, body rebuilt with game_id + zero crc_stats.
+// Failure answer to legacy CMsgClientGetUserStats (eMsg 818) when no donor exists.
 inline std::vector<uint8_t> BuildLegacyResponse(const uint8_t* pHdr, uint32_t cbHdr, uint64_t gameId) {
     std::vector<uint8_t> header(pHdr, pHdr + cbHdr);
     std::vector<uint8_t> body;
     ProtoFields::AppendFixed64Field(body, kLegacyFieldGameId, gameId);
-    ProtoFields::AppendVarintField(body, kLegacyFieldEResult, static_cast<uint64_t>(k_EResultOK));
+    ProtoFields::AppendVarintField(body, kLegacyFieldEResult, static_cast<uint64_t>(k_EResultFail));
     ProtoFields::AppendVarintField(body, kLegacyFieldCrcStats, 0);
     return AssemblePacket(k_EMsgClientGetUserStatsResponse, header, body);
 }
