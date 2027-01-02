@@ -1,0 +1,10 @@
+# OmniSteam derived signatures - DO NOT EDIT MANUALLY
+# Derived semantically from the official binary listed below.
+source_binary = "steamui.dylib"
+binary_sha256 = "163247ec5bb48e78ed818df9df6de3db3e639e851f223e30d235e7aa235d859b"
+kind = "macho"
+
+[functions]
+BBuildAndAsyncSendFrame = { rva = "0xce97e0", rva_arm64 = "0xc29d58", source = "derived:string-xref" }
+BuildCompleteAppOverviewChange = { rva = "0x57cb90", rva_arm64 = "0x5d2e94", source = "derived:string-xref" }
+FillInAppOverview = { rva = "0x57d786", rva_arm64 = "0x5d3aac", source = "derived:ui-dual-chain" }

@@ -1,0 +1,9 @@
+# OmniSteam derived signatures - DO NOT EDIT MANUALLY
+# Derived semantically from the official binary listed below.
+source_binary = "steamui.dll"
+binary_sha256 = "8f56c8bc2de00ebc5768a3eedc3220a762f80a492d27a485f58e1379fb3c9145"
+kind = "pe"
+
+[functions]
+BuildCompleteAppOverviewChange = { rva = "0x6eb6e0", source = "derived:string-xref" }
+FillInAppOverview = { rva = "0x6f2570", source = "derived:ui-dual-chain" }

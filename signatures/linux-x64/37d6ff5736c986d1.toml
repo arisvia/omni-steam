@@ -1,0 +1,25 @@
+# OmniSteam derived signatures - DO NOT EDIT MANUALLY
+# Derived semantically from the official binary listed below.
+source_binary = "37d6ff5736c986d1-steamclient.so"
+binary_sha256 = "37d6ff5736c986d1d1d1a7515af7bb5e21c07daf217747d41076b9ba975263ab"
+kind = "elf"
+
+[functions]
+BBuildAndAsyncSendFrame = { rva = "0x2a7b120", source = "derived:string-xref" }
+BParseResponseMessage = { rva = "0x117d120", source = "derived:string-xref" }
+BUpdateLicenses = { rva = "0x1a46760", source = "derived:string-xref" }
+CheckAppOwnership = { rva = "0x1a30e00", source = "derived:string-xref" }
+CloseAppCloud = { rva = "0x1acaa60", source = "derived:vtable-slot-transfer" }
+ConfigStoreGetBinary = { rva = "0x1322fe0", source = "derived:vtable-slot-transfer" }
+ConfigStore_GetBinary = { rva = "0x31d1b88", source = "elf:symbol" }
+GetOrAddAppData = { rva = "0x1173f20", source = "derived:dual-string-anchor" }
+GetPackageInfo = { rva = "0x1174260", source = "derived:callee-fingerprint" }
+IPCProcessMessage = { rva = "0x1bb49c0", source = "derived:vtable-slot-transfer" }
+LoadDepotDecryptionKey = { rva = "0x1322fe0", source = "derived:vtable-slot-transfer" }
+MarkLicenseAsChanged = { rva = "0x1a2c080", source = "derived:license-dual-chain" }
+OnLicensesUpdated = { rva = "0x131bd00", source = "derived:string-xref" }
+OptedInMask = { rva = "0x137df60", source = "derived:vtable-slot-transfer" }
+OptedInMaskImpl = { rva = "0x137dd20", source = "derived:hotpatch-thunk-fallback" }
+ProcessPendingLicenseUpdates = { rva = "0x1a2cb00", source = "derived:license-dual-chain" }
+RecvPkt = { rva = "0x12fab20", source = "derived:vtable-slot-transfer" }
+SpawnProcess = { rva = "0x1a64700", source = "derived:string-xref" }
